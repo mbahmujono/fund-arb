@@ -1,11 +1,30 @@
 import { env } from '$env/dynamic/private';
-import { HttpsProxyAgent } from 'https-proxy-agent';
+import axios from 'axios';
 
 const FIXIE_URL = env.FIXIE_URL;
 const TARGETS = {
     bybit: 'https://api.bybit.com',
     binance: 'https://fapi.binance.com',
 };
+
+function getProxyConfig() {
+    if (!FIXIE_URL) return {};
+
+    const url = new URL(FIXIE_URL);
+    return {
+        proxy: {
+            protocol: 'http',
+            host: url.hostname,
+            port: parseInt(url.port),
+            auth: {
+                username: url.username,
+                password: url.password,
+            },
+        },
+    };
+}
+
+const proxyConfig = getProxyConfig();
 
 async function proxyRequest(event) {
     const path = event.params.path;
@@ -37,35 +56,28 @@ async function proxyRequest(event) {
         }
     }
 
-    let body = null;
+    let data = undefined;
     if (event.request.method !== 'GET' && event.request.method !== 'HEAD') {
-        body = await event.request.text();
+        data = await event.request.text();
     }
 
     try {
-        const fetchOptions = {
-            method: event.request.method,
+        const response = await axios({
+            method: event.request.method.toLowerCase(),
+            url: targetUrl,
             headers,
-            body,
-        };
+            data,
+            ...proxyConfig,
+            validateStatus: () => true, // don't throw on 4xx/5xx
+            timeout: 15000,
+        });
 
-        // Use Fixie proxy agent in production
-        if (FIXIE_URL) {
-            const agent = new HttpsProxyAgent(FIXIE_URL);
-            fetchOptions.agent = agent;
-        }
-
-        // Use node-fetch which supports agent option
-        const nodeFetch = (await import('node-fetch')).default;
-        const response = await nodeFetch(targetUrl, fetchOptions);
-        const data = await response.text();
-
-        return new Response(data, {
+        return new Response(JSON.stringify(response.data), {
             status: response.status,
             headers: { 'Content-Type': 'application/json' },
         });
     } catch (err) {
-        console.error(`Proxy error [${exchange}]:`, err);
+        console.error(`Proxy error [${exchange}]:`, err.message);
         return new Response(JSON.stringify({ error: err.message }), { status: 502 });
     }
 }

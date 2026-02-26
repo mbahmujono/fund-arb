@@ -106,29 +106,50 @@
           if (bb && bn) {
             try {
               const { getBybitFundingIncome } = await import('$lib/services/bybit.js');
+              const { getBinanceIncomeHistory, getBinanceTradeHistory } = await import('$lib/services/binance.js');
               
               const [bbFundHist, bnFundHist] = await Promise.all([
                 getBybitFundingIncome(keys.bybitKey, keys.bybitSecret, symbol),
-                getBinanceIncomeHistory(keys.binanceKey, keys.binanceSecret, symbol, 'FUNDING_FEE', 20),
+                getBinanceIncomeHistory(keys.binanceKey, keys.binanceSecret, symbol, 'FUNDING_FEE', 50),
               ]);
               
-              // Use the earlier of the two position open times as cutoff
-              // Use locally tracked open time, fallback to position created time
+              // Priority 1: locally tracked open time
               const openTimes = $positionOpenTimes;
-              const posOpenTime = openTimes[symbol] || Math.min(
-                bb.createdTime || Date.now(),
-                bn.updateTime || Date.now()
-              );
+              let posOpenTime = openTimes[symbol];
               
-              // Bybit: filter to only funding after position opened
+              // Priority 2: Bybit createdTime (reliable for current position)
+              if (!posOpenTime && bb.createdTime && bb.createdTime > 0) {
+                posOpenTime = bb.createdTime;
+              }
+              
+              // Priority 3: Find the most recent REALIZE_PNL on Binance (marks last close)
+              // Any funding after that belongs to current position
+              if (!posOpenTime) {
+                try {
+                  const realizedHistory = await getBinanceIncomeHistory(
+                    keys.binanceKey, keys.binanceSecret, symbol, 'REALIZED_PNL', 5
+                  );
+                  if (realizedHistory.length > 0) {
+                    // Last close happened at this time — position opened after
+                    posOpenTime = parseInt(realizedHistory[0].time) + 1;
+                  }
+                } catch {}
+              }
+              
+              // Priority 4: fallback to 24h ago (safe minimum)
+              if (!posOpenTime) {
+                posOpenTime = Date.now() - (24 * 60 * 60 * 1000);
+              }
+              
+              // Filter funding records
               bybitFunding = bbFundHist
                 .filter(f => parseInt(f.time) >= posOpenTime)
                 .reduce((s, f) => s + f.amount, 0);
               
-              // Binance: filter to only funding after position opened
               binanceFunding = bnFundHist
                 .filter(f => parseInt(f.time) >= posOpenTime)
                 .reduce((s, f) => s + parseFloat(f.income || 0), 0);
+                
             } catch {
               // Funding history might fail, continue with 0
             }
