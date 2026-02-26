@@ -1,6 +1,23 @@
+import url from 'url';
 import axios from 'axios';
 import { BYBIT_BASE, BINANCE_BASE } from '$lib/config.js';
 
+
+// Add axiosConfig object definition
+const axiosConfig = {};
+
+// If FIXIE_URL exists in your environment, parse it and add the proxy settings
+if (process.env.FIXIE_URL) {
+    const fixieUrl = url.parse(process.env.FIXIE_URL);
+    const fixieAuth = fixieUrl.auth.split(':');
+
+    axiosConfig.proxy = {
+        protocol: 'http',
+        host: fixieUrl.hostname,
+        port: fixieUrl.port,
+        auth: { username: fixieAuth[0], password: fixieAuth[1] }
+    };
+}
 // Cache instrument precision rules
 export const instrumentInfo = {};
 
@@ -13,7 +30,7 @@ export async function fetchInstrumentInfo() {
             axios.get(`${BYBIT_BASE}/v5/market/instruments-info`, { params: { category: 'linear' } }),
             axios.get(`${BINANCE_BASE}/fapi/v1/exchangeInfo`),
             axios.get(`${BINANCE_BASE}/fapi/v1/fundingInfo`),
-        ]);
+        ], axiosConfig);
 
         for (const i of bybitRes.data.result.list) {
             if (!instrumentInfo[i.symbol]) instrumentInfo[i.symbol] = {};
@@ -62,8 +79,8 @@ export async function fetchFundingRates() {
     try {
         const [bybitRes, binanceRes] = await Promise.all([
             axios.get(`${BYBIT_BASE}/v5/market/tickers`, { params: { category: 'linear' } }),
-            axios.get(`${BINANCE_BASE}/fapi/v1/premiumIndex`)   ,
-        ]);
+            axios.get(`${BINANCE_BASE}/fapi/v1/premiumIndex`),
+        ], axiosConfig );
 
         const bybitMap = {};
         for (const t of bybitRes.data.result.list) {

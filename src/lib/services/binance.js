@@ -1,5 +1,19 @@
+import url from 'url';
 import axios from 'axios';
 import { BINANCE_BASE } from '$lib/config.js';
+
+// If FIXIE_URL exists in your environment, parse it and add the proxy settings
+if (process.env.FIXIE_URL) {
+    const fixieUrl = url.parse(process.env.FIXIE_URL);
+    const fixieAuth = fixieUrl.auth.split(':');
+
+    axiosConfig.proxy = {
+        protocol: 'http',
+        host: fixieUrl.hostname,
+        port: fixieUrl.port,
+        auth: { username: fixieAuth[0], password: fixieAuth[1] }
+    };
+}
 
 async function createSignature(secret, params) {
     const encoder = new TextEncoder();
@@ -17,13 +31,20 @@ async function createSignature(secret, params) {
 }
 
 export async function placeBinanceOrder({ apiKey, apiSecret, symbol, side, qty, leverage }) {
+    // 1. Setup the Proxy Config
+    // We create a base config object to avoid repeating code.
+    // We start with the headers required by Binance.
+    const axiosConfig = {
+        headers: { 'X-MBX-APIKEY': apiKey }
+    };
+
     // Set leverage first
     try {
         const levParams = `symbol=${symbol}&leverage=${leverage}&timestamp=${Date.now()}`;
         const levSig = await createSignature(apiSecret, levParams);
-        await axios.post(`${BINANCE_BASE}/fapi/v1/leverage?${levParams}&signature=${levSig}`, null, {
-            headers: { 'X-MBX-APIKEY': apiKey },
-        });
+
+        // Pass axiosConfig (which contains headers + proxy)
+        await axios.post(`${BINANCE_BASE}/fapi/v1/leverage?${levParams}&signature=${levSig}`, null, axiosConfig);
     } catch (e) {
         console.warn('Binance leverage warning:', e.response?.data?.msg || e.message);
     }
@@ -34,9 +55,8 @@ export async function placeBinanceOrder({ apiKey, apiSecret, symbol, side, qty, 
     const signature = await createSignature(apiSecret, params);
 
     try {
-        const res = await axios.post(`${BINANCE_BASE}/fapi/v1/order?${params}&signature=${signature}`, null, {
-            headers: { 'X-MBX-APIKEY': apiKey },
-        });
+        // Pass axiosConfig again here
+        const res = await axios.post(`${BINANCE_BASE}/fapi/v1/order?${params}&signature=${signature}`, null, axiosConfig);
         return res.data;
     } catch (e) {
         const msg = e.response?.data?.msg || e.message;
@@ -52,7 +72,7 @@ export async function getBinanceBalance(apiKey, apiSecret) {
     
     const res = await axios.get(`${BINANCE_BASE}/fapi/v2/balance?${params}&signature=${signature}`, {
         headers: { 'X-MBX-APIKEY': apiKey },
-    });
+    }, axiosConfig);
 
     return res.data;
 }
@@ -65,7 +85,7 @@ export async function getBinancePositions(apiKey, apiSecret) {
     try {
         const res = await axios.get(`${BINANCE_BASE}/fapi/v2/positionRisk?${params}&signature=${signature}`, {
             headers: { 'X-MBX-APIKEY': apiKey },
-        });
+        }, axiosConfig);
         return res.data.filter(p => parseFloat(p.positionAmt) !== 0);
     } catch (e) {
         const msg = e.response?.data?.msg || e.message;
@@ -81,7 +101,7 @@ export async function getBinanceIncomeHistory(apiKey, apiSecret, symbol, incomeT
     try {
         const res = await axios.get(`${BINANCE_BASE}/fapi/v1/income?${params}&signature=${signature}`, {
             headers: { 'X-MBX-APIKEY': apiKey },
-        });
+        }, axiosConfig);
         return res.data;
     } catch (e) {
         const msg = e.response?.data?.msg || e.message;
@@ -95,9 +115,7 @@ export async function closeBinancePosition({ apiKey, apiSecret, symbol, side, qt
     const signature = await createSignature(apiSecret, params);
 
     try {
-        const res = await axios.post(`${BINANCE_BASE}/fapi/v1/order?${params}&signature=${signature}`, null, {
-            headers: { 'X-MBX-APIKEY': apiKey },
-        });
+        const res = await axios.post(`${BINANCE_BASE}/fapi/v1/order?${params}&signature=${signature}`, null, axiosConfig);
         return res.data;
     } catch (e) {
         const msg = e.response?.data?.msg || e.message;
@@ -112,9 +130,7 @@ export async function placeBinanceLimitOrder({ apiKey, apiSecret, symbol, side, 
     const signature = await createSignature(apiSecret, params);
 
     try {
-        const res = await axios.post(`${BINANCE_BASE}/fapi/v1/order?${params}&signature=${signature}`, null, {
-            headers: { 'X-MBX-APIKEY': apiKey },
-        });
+        const res = await axios.post(`${BINANCE_BASE}/fapi/v1/order?${params}&signature=${signature}`, null, axiosConfig);
         return res.data;
     } catch (e) {
         const msg = e.response?.data?.msg || e.message;
@@ -131,7 +147,7 @@ export async function cancelBinanceOrder({ apiKey, apiSecret, symbol, orderId })
     try {
         const res = await axios.delete(`${BINANCE_BASE}/fapi/v1/order?${params}&signature=${signature}`, {
             headers: { 'X-MBX-APIKEY': apiKey },
-        });
+        }, axiosConfig);
         return res.data;
     } catch (e) {
         const msg = e.response?.data?.msg || e.message;
@@ -147,7 +163,7 @@ export async function getBinanceOrderStatus({ apiKey, apiSecret, symbol, orderId
     try {
         const res = await axios.get(`${BINANCE_BASE}/fapi/v1/order?${params}&signature=${signature}`, { 
             headers: { 'X-MBX-APIKEY': apiKey },
-        });
+        }, axiosConfig );
         return res.data;
     } catch (e) {
         const msg = e.response?.data?.msg || e.message;
