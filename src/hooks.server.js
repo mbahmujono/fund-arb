@@ -1,10 +1,12 @@
+import { dev } from '$app/environment';
+
 const SITE_PASSWORD = process.env.SITE_PASSWORD || 'changeme';
 
 export async function handle({ event, resolve }) {
     const url = new URL(event.request.url);
 
     // Skip password for the login endpoint itself
-    if (url.pathname === '/api/auth') {
+    if (url.pathname === '/api/auth' || dev) {
         return resolve(event);
     }
 
