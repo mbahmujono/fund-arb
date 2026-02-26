@@ -2,26 +2,25 @@ import url from 'url';
 import axios from 'axios';
 import { BYBIT_BASE, BINANCE_BASE } from '$lib/config.js';
 
+// Helper for PUBLIC requests (No API Key needed, but Proxy is supported)
+function getPublicConfig() {
+    const config = {};
 
-// 1. Setup the Proxy Config
-// We create a base config object to avoid repeating code.
-// We start with the headers required by Binance.
-const axiosConfig = {
-    headers: { 'X-MBX-APIKEY': apiKey }
-};
+    // If FIXIE_URL exists, add the proxy settings
+    if (process.env.FIXIE_URL) {
+        const fixieUrl = url.parse(process.env.FIXIE_URL);
+        const fixieAuth = fixieUrl.auth ? fixieUrl.auth.split(':') : ['', ''];
 
-// If FIXIE_URL exists in your environment, parse it and add the proxy settings
-if (process.env.FIXIE_URL) {
-    const fixieUrl = url.parse(process.env.FIXIE_URL);
-    const fixieAuth = fixieUrl.auth.split(':');
-
-    axiosConfig.proxy = {
-        protocol: 'http',
-        host: fixieUrl.hostname,
-        port: fixieUrl.port,
-        auth: { username: fixieAuth[0], password: fixieAuth[1] }
-    };
+        config.proxy = {
+            protocol: 'http',
+            host: fixieUrl.hostname,
+            port: fixieUrl.port,
+            auth: { username: fixieAuth[0], password: fixieAuth[1] }
+        };
+    }
+    return config;
 }
+
 // Cache instrument precision rules
 export const instrumentInfo = {};
 
@@ -29,12 +28,15 @@ export const instrumentInfo = {};
 const binanceFundingIntervals = {};
 
 export async function fetchInstrumentInfo() {
+    const config = getPublicConfig();
+
     try {
+        // FIX: Pass 'config' inside each axios.get call
         const [bybitRes, binanceRes, binanceFundingInfo] = await Promise.all([
-            axios.get(`${BYBIT_BASE}/v5/market/instruments-info`, { params: { category: 'linear' } }),
-            axios.get(`${BINANCE_BASE}/fapi/v1/exchangeInfo`),
-            axios.get(`${BINANCE_BASE}/fapi/v1/fundingInfo`),
-        ], axiosConfig);
+            axios.get(`${BYBIT_BASE}/v5/market/instruments-info`, { params: { category: 'linear' }, ...config }),
+            axios.get(`${BINANCE_BASE}/fapi/v1/exchangeInfo`, config),
+            axios.get(`${BINANCE_BASE}/fapi/v1/fundingInfo`, config),
+        ]);
 
         for (const i of bybitRes.data.result.list) {
             if (!instrumentInfo[i.symbol]) instrumentInfo[i.symbol] = {};
@@ -80,11 +82,14 @@ export function roundQty(qty, symbol) {
 }
 
 export async function fetchFundingRates() {
+    const config = getPublicConfig();
+
     try {
+        // FIX: Pass 'config' inside each axios.get call
         const [bybitRes, binanceRes] = await Promise.all([
-            axios.get(`${BYBIT_BASE}/v5/market/tickers`, { params: { category: 'linear' } }),
-            axios.get(`${BINANCE_BASE}/fapi/v1/premiumIndex`),
-        ], axiosConfig );
+            axios.get(`${BYBIT_BASE}/v5/market/tickers`, { params: { category: 'linear' }, ...config }),
+            axios.get(`${BINANCE_BASE}/fapi/v1/premiumIndex`, config),
+        ]);
 
         const bybitMap = {};
         for (const t of bybitRes.data.result.list) {
