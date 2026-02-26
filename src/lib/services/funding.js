@@ -3,8 +3,12 @@ import axios from 'axios';
 import { BYBIT_BASE, BINANCE_BASE } from '$lib/config.js';
 
 
-// Add axiosConfig object definition
-const axiosConfig = {};
+// 1. Setup the Proxy Config
+// We create a base config object to avoid repeating code.
+// We start with the headers required by Binance.
+const axiosConfig = {
+    headers: { 'X-MBX-APIKEY': apiKey }
+};
 
 // If FIXIE_URL exists in your environment, parse it and add the proxy settings
 if (process.env.FIXIE_URL) {

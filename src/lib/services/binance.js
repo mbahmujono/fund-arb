@@ -2,6 +2,12 @@ import url from 'url';
 import axios from 'axios';
 import { BINANCE_BASE } from '$lib/config.js';
 
+// 1. Setup the Proxy Config
+// We create a base config object to avoid repeating code.
+// We start with the headers required by Binance.
+const axiosConfig = {
+    headers: { 'X-MBX-APIKEY': apiKey }
+};
 // If FIXIE_URL exists in your environment, parse it and add the proxy settings
 if (process.env.FIXIE_URL) {
     const fixieUrl = url.parse(process.env.FIXIE_URL);
@@ -31,12 +37,7 @@ async function createSignature(secret, params) {
 }
 
 export async function placeBinanceOrder({ apiKey, apiSecret, symbol, side, qty, leverage }) {
-    // 1. Setup the Proxy Config
-    // We create a base config object to avoid repeating code.
-    // We start with the headers required by Binance.
-    const axiosConfig = {
-        headers: { 'X-MBX-APIKEY': apiKey }
-    };
+    
 
     // Set leverage first
     try {
