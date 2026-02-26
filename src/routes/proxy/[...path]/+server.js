@@ -1,9 +1,7 @@
 import { env } from '$env/dynamic/private';
+import { ProxyAgent, fetch as undiciFetch } from 'undici';
 
-const FIXIE_URL = env.FIXIE_URL || 'http://fixie:vWk3Fe5R4qWaL1t@criterium.usefixie.com:80';
-
-// Parse proxy credentials
-const proxyUrl = new URL(FIXIE_URL);
+const FIXIE_URL = env.FIXIE_URL;
 
 const TARGETS = {
     bybit: 'https://api.bybit.com',
@@ -14,7 +12,6 @@ async function proxyRequest(event) {
     const path = event.params.path;
     const url = new URL(event.request.url);
 
-    // Determine target: /proxy/bybit/v5/... or /proxy/binance/fapi/...
     const [exchange, ...rest] = path.split('/');
     const target = TARGETS[exchange];
 
@@ -24,29 +21,52 @@ async function proxyRequest(event) {
 
     const targetUrl = `${target}/${rest.join('/')}${url.search}`;
 
-    try {
-        // Use Fixie proxy via fetch with custom agent
-        const response = await fetch(targetUrl, {
-            method: event.request.method,
-            headers: {
-                ...Object.fromEntries(event.request.headers),
-                host: new URL(target).host,
-            },
-            body: event.request.method !== 'GET' ? await event.request.text() : undefined,
-            proxy: FIXIE_URL,
-        });
+    // Forward ALL headers except host-related
+    const headers = {};
+    const skipHeaders = ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding'];
 
+    for (const [key, value] of event.request.headers) {
+        if (!skipHeaders.includes(key.toLowerCase())) {
+            headers[key] = value;
+        }
+    }
+
+    // Body for non-GET
+    let body = null;
+    if (event.request.method !== 'GET' && event.request.method !== 'HEAD') {
+        body = await event.request.text();
+        if (body) {
+            headers['content-length'] = Buffer.byteLength(body).toString();
+        }
+    }
+
+    const fetchOptions = {
+        method: event.request.method,
+        headers,
+        body,
+    };
+
+    if (FIXIE_URL) {
+        fetchOptions.dispatcher = new ProxyAgent(FIXIE_URL);
+    }
+
+    try {
+        const response = await undiciFetch(targetUrl, fetchOptions);
         const data = await response.text();
+
+        // Forward response headers
+        const responseHeaders = {
+            'Content-Type': response.headers.get('content-type') || 'application/json',
+            'Access-Control-Allow-Origin': '*',
+        };
 
         return new Response(data, {
             status: response.status,
-            headers: {
-                'Content-Type': response.headers.get('Content-Type') || 'application/json',
-                'Access-Control-Allow-Origin': '*',
-            },
+            headers: responseHeaders,
         });
     } catch (err) {
-        return new Response(JSON.stringify({ error: err.message }), { status: 502 });
+        console.error(`Proxy error [${exchange}]:`, err.message);
+        return new Response(JSON.stringify({ error: err.message, target: targetUrl }), { status: 502 });
     }
 }
 
