@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { BYBIT_BASE, BINANCE_BASE, API_BASE } from '$lib/config.js';
 import { get } from 'svelte/store';
 import { feeConfig, balances } from '$lib/store.js';
 
@@ -53,8 +54,8 @@ export async function runPreflightChecks({ symbol, pair, price, bybitHourly, bin
 
     try {
         const [bybitBook, binanceBook] = await Promise.all([
-            axios.get('/bybit/v5/market/orderbook', { params: { category: 'linear', symbol, limit: 5 } }),
-            axios.get('/binance/fapi/v1/depth', { params: { symbol, limit: 5 } }),
+            axios.get(`${BYBIT_BASE}/v5/market/orderbook`, { params: { category: 'linear', symbol, limit: 5 } }),
+            axios.get(`${BINANCE_BASE}/fapi/v1/depth`, { params: { symbol, limit: 5 } }),   
         ]);
 
         // Get top-of-book volume in USDT
@@ -115,7 +116,7 @@ export async function runPreflightChecks({ symbol, pair, price, bybitHourly, bin
     let deltaDetail = '';
 
     try {
-        const dbPositions = await fetch(`/api/positions?status=open&symbol=${symbol}`).then(r => r.json());
+        const dbPositions = await fetch(`${API_BASE}/positions?status=open&symbol=${symbol}`).then(r => r.json());  
         if (dbPositions.length > 0) {
             const existingNotional = dbPositions.reduce((s, p) => s + (p.notional || 0), 0);
             const totalExposure = existingNotional + adjustedSize;

@@ -1,6 +1,7 @@
 <script>
     import { onMount } from 'svelte';
     import { positions, positionsLoading, apiKeys, balances, positionOpenTimes, feeConfig, closeSettings, addLog } from '$lib/store.js';
+    import { API_BASE } from '$lib/config.js';
   
     let merged = $derived($positions);
     let loading = $derived($positionsLoading);
@@ -159,7 +160,7 @@
             const deployed = mergedPositions.reduce((s, p) => s + p.notional, 0);
             const pnl = mergedPositions.reduce((s, p) => s + p.combinedPnl, 0);
 
-            await fetch('/api/snapshots', {
+            await fetch(`${API_BASE}/snapshots`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -383,7 +384,7 @@
 
       // DB recording (same as before)
       try {
-        const dbPositions = await fetch(`/api/positions?status=open&symbol=${pos.symbol}`).then(r => r.json());
+        const dbPositions = await fetch(`${API_BASE}/positions?status=open&symbol=${pos.symbol}`).then(r => r.json());
         if (dbPositions.length > 0) {
           const dbPos = dbPositions[0];
           const closePnl = pos.combinedPnl;
@@ -403,7 +404,7 @@
           const totalFees = dbPos.total_fees + closeFeeProfit + closeFeeLoss;
           const netPnl = closePnl + totalFunding - totalFees;
 
-          await fetch(`/api/positions/${dbPos.arb_id}`, {
+          await fetch(`${API_BASE}/positions/${dbPos.arb_id}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

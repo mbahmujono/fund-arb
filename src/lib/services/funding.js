@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { BYBIT_BASE, BINANCE_BASE } from '$lib/config.js';
 
 // Cache instrument precision rules
 export const instrumentInfo = {};
@@ -9,9 +10,9 @@ const binanceFundingIntervals = {};
 export async function fetchInstrumentInfo() {
     try {
         const [bybitRes, binanceRes, binanceFundingInfo] = await Promise.all([
-            axios.get('/bybit/v5/market/instruments-info', { params: { category: 'linear' } }),
-            axios.get('/binance/fapi/v1/exchangeInfo'),
-            axios.get('/binance/fapi/v1/fundingInfo'),
+            axios.get(`${BYBIT_BASE}/v5/market/instruments-info`, { params: { category: 'linear' } }),
+            axios.get(`${BINANCE_BASE}/fapi/v1/exchangeInfo`),
+            axios.get(`${BINANCE_BASE}/fapi/v1/fundingInfo`),
         ]);
 
         for (const i of bybitRes.data.result.list) {
@@ -60,8 +61,8 @@ export function roundQty(qty, symbol) {
 export async function fetchFundingRates() {
     try {
         const [bybitRes, binanceRes] = await Promise.all([
-            axios.get('/bybit/v5/market/tickers', { params: { category: 'linear' } }),
-            axios.get('/binance/fapi/v1/premiumIndex'),
+            axios.get(`${BYBIT_BASE}/v5/market/tickers`, { params: { category: 'linear' } }),
+            axios.get(`${BINANCE_BASE}/fapi/v1/premiumIndex`)   ,
         ]);
 
         const bybitMap = {};

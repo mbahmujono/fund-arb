@@ -1,6 +1,7 @@
 <script>
   import { selectedPair, direction, tradeInputs, apiKeys, positionOpenTimes, feeConfig, addLog } from '$lib/store.js';
   import PreflightPanel from '$lib/components/PreflightPanel.svelte';
+  import { API_BASE } from '$lib/config.js';
 
   let { onConnectKeys } = $props();
 

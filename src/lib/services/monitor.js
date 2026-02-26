@@ -1,6 +1,7 @@
 import { get } from 'svelte/store';
 import { apiKeys, feeConfig, positions, balances } from '$lib/store.js';
 import { roundQty } from '$lib/services/funding.js';
+import { BYBIT_BASE, BINANCE_BASE } from '$lib/config.js';
 
 /**
  * Monitor configuration
@@ -181,8 +182,8 @@ async function checkFundingDirection(pos, keys) {
         const axios = (await import('axios')).default;
 
         const [bybitTicker, binanceIndex] = await Promise.all([
-            axios.get('/bybit/v5/market/tickers', { params: { category: 'linear', symbol: pos.symbol } }),
-            axios.get('/binance/fapi/v1/premiumIndex', { params: { symbol: pos.symbol } }),
+            axios.get(`${BYBIT_BASE}/v5/market/tickers`, { params: { category: 'linear', symbol: pos.symbol } }),
+            axios.get(`${BINANCE_BASE}/fapi/v1/premiumIndex`, { params: { symbol: pos.symbol } }),
         ]);
 
         const bybitRate = parseFloat(bybitTicker.data.result.list[0]?.fundingRate || 0) * 100;

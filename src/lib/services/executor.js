@@ -1,6 +1,7 @@
 import { get } from 'svelte/store';
 import { apiKeys, feeConfig, positionOpenTimes } from '$lib/store.js';
 import { roundQty } from '$lib/services/funding.js';
+import { API_BASE } from '$lib/config.js';
 
 /**
  * Execute a delta-neutral arbitrage trade with full verification
@@ -189,7 +190,7 @@ export async function executeArbitrage({
             const effectiveQty = Math.min(result.bybitFilled || qty, result.binanceFilled || qty);
 
             // Record trades
-            await fetch('/api/trades', {
+            await fetch(`${API_BASE}/trades`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -207,7 +208,8 @@ export async function executeArbitrage({
                 }),
             });
 
-            await fetch('/api/trades', {
+            // Record trades
+            await fetch(`${API_BASE}/trades`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -229,7 +231,7 @@ export async function executeArbitrage({
             const totalEntryFees = (result.bybitFee || (qty * price * fees.bybitTaker)) +
                 (result.binanceFee || (qty * price * fees.binanceTaker));
 
-            await fetch('/api/positions', {
+            await fetch(`${API_BASE}/positions`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -247,7 +249,7 @@ export async function executeArbitrage({
             });
 
             // Update position with entry fees
-            await fetch(`/api/positions/${result.arbId}`, {
+            await fetch(`${API_BASE}/positions/${result.arbId}`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ total_fees: totalEntryFees }),

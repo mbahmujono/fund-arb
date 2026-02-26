@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { BYBIT_BASE } from '$lib/config.js';
 
 function createSignature(secret, params) {
     // We need crypto-js for HMAC in the browser
@@ -23,7 +24,7 @@ export async function placeBybitOrder({ apiKey, apiSecret, symbol, side, qty, le
             sellLeverage: leverage.toString(),
         });
         const levSign = await createSignature(apiSecret, timestamp + apiKey + recvWindow + levParams);
-        await axios.post('/bybit/v5/position/set-leverage', levParams, {
+        await axios.post(`${BYBIT_BASE}/v5/position/set-leverage`, levParams, {
             headers: {
                 'Content-Type': 'application/json',
                 'X-BAPI-API-KEY': apiKey,
@@ -53,7 +54,7 @@ export async function placeBybitOrder({ apiKey, apiSecret, symbol, side, qty, le
     const orderTimestamp = Date.now().toString();
     const orderSign = await createSignature(apiSecret, orderTimestamp + apiKey + recvWindow + orderBody);
 
-    const res = await axios.post('/bybit/v5/order/create', orderBody, {
+    const res = await axios.post(`${BYBIT_BASE}/v5/order/create`, orderBody, {
         headers: {
             'Content-Type': 'application/json',
             'X-BAPI-API-KEY': apiKey,
@@ -77,7 +78,7 @@ export async function getBybitBalance(apiKey, apiSecret) {
     const signPayload = timestamp + apiKey + recvWindow + queryString;
     const sign = await createSignature(apiSecret, signPayload);
 
-    const res = await axios.get('/bybit/v5/account/wallet-balance', {
+    const res = await axios.get(`${BYBIT_BASE}/v5/account/wallet-balance`, {
         params: { accountType: 'UNIFIED' },
         headers: {
             'X-BAPI-API-KEY': apiKey,
@@ -101,7 +102,7 @@ export async function getBybitPositions(apiKey, apiSecret) {
     const signPayload = timestamp + apiKey + recvWindow + queryString;
     const sign = await createSignature(apiSecret, signPayload);
 
-    const res = await axios.get('/bybit/v5/position/list', {
+    const res = await axios.get(`${BYBIT_BASE}/v5/position/list`, {
         params: { category: 'linear', settleCoin: 'USDT' },
         headers: {
             'X-BAPI-API-KEY': apiKey,
@@ -125,7 +126,7 @@ export async function getBybitFundingHistory(apiKey, apiSecret, symbol, limit = 
     const signPayload = timestamp + apiKey + recvWindow + queryString;
     const sign = await createSignature(apiSecret, signPayload);
 
-    const res = await axios.get('/bybit/v5/position/closed-pnl', {
+    const res = await axios.get(`${BYBIT_BASE}/v5/position/closed-pnl`, {
         params: { category: 'linear', symbol, limit },
         headers: {
             'X-BAPI-API-KEY': apiKey,
@@ -149,7 +150,7 @@ export async function getBybitFundingIncome(apiKey, apiSecret, symbol) {
     const signPayload = timestamp + apiKey + recvWindow + queryString;
     const sign = await createSignature(apiSecret, signPayload);
 
-    const res = await axios.get('/bybit/v5/execution/list', {
+    const res = await axios.get(`${BYBIT_BASE}/v5/execution/list`, {
         params: { category: 'linear', symbol, execType: 'Funding', limit: 50 },
         headers: {
             'X-BAPI-API-KEY': apiKey,
@@ -208,7 +209,7 @@ export async function closeBybitPosition({ apiKey, apiSecret, symbol, side, qty 
 
     const sign = await createSignature(apiSecret, timestamp + apiKey + recvWindow + orderBody);
 
-    const res = await axios.post('/bybit/v5/order/create', orderBody, {
+    const res = await axios.post(`${BYBIT_BASE}/v5/order/create`, orderBody, {
         headers: {
             'Content-Type': 'application/json',
             'X-BAPI-API-KEY': apiKey,
@@ -243,7 +244,7 @@ export async function placeBybitLimitOrder({ apiKey, apiSecret, symbol, side, qt
 
     const sign = await createSignature(apiSecret, timestamp + apiKey + recvWindow + orderBody);
 
-    const res = await axios.post('/bybit/v5/order/create', orderBody, {
+    const res = await axios.post(`${BYBIT_BASE}/v5/order/create`, orderBody, {
         headers: {
             'Content-Type': 'application/json',
             'X-BAPI-API-KEY': apiKey,
@@ -272,7 +273,7 @@ export async function cancelBybitOrder({ apiKey, apiSecret, symbol, orderId }) {
 
     const sign = await createSignature(apiSecret, timestamp + apiKey + recvWindow + body);
 
-    const res = await axios.post('/bybit/v5/order/cancel', body, {
+    const res = await axios.post(`${BYBIT_BASE}/v5/order/cancel`, body, {
         headers: {
             'Content-Type': 'application/json',
             'X-BAPI-API-KEY': apiKey,
@@ -292,7 +293,7 @@ export async function getBybitOrderStatus({ apiKey, apiSecret, symbol, orderId }
     const signPayload = timestamp + apiKey + recvWindow + queryString;
     const sign = await createSignature(apiSecret, signPayload);
 
-    const res = await axios.get('/bybit/v5/order/realtime', {
+    const res = await axios.get(`${BYBIT_BASE}/v5/order/realtime`, {    
         params: { category: 'linear', symbol, orderId },
         headers: {
             'X-BAPI-API-KEY': apiKey,
