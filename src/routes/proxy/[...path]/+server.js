@@ -1,7 +1,6 @@
 import { env } from '$env/dynamic/private';
-import http from 'http';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import https from 'https';
-import tls from 'tls';
 
 const FIXIE_URL = env.FIXIE_URL;
 const TARGETS = {
@@ -9,113 +8,40 @@ const TARGETS = {
     binance: 'https://fapi.binance.com',
 };
 
-function connectThroughProxy(targetHost) {
-    return new Promise((resolve, reject) => {
-        const proxy = new URL(FIXIE_URL);
-        const auth = Buffer.from(`${proxy.username}:${proxy.password}`).toString('base64');
-
-        const req = http.request({
-            host: proxy.hostname,
-            port: parseInt(proxy.port),
-            method: 'CONNECT',
-            path: `${targetHost}:443`,
-            headers: {
-                'Proxy-Authorization': `Basic ${auth}`,
-                'Host': `${targetHost}:443`,
-            },
-        });
-
-        req.on('connect', (res, socket) => {
-            if (res.statusCode !== 200) {
-                socket.destroy();
-                reject(new Error(`Proxy CONNECT failed: ${res.statusCode}`));
-                return;
-            }
-
-            const tlsSocket = tls.connect({
-                host: targetHost,
-                socket: socket,
-                servername: targetHost,
-            }, () => {
-                resolve(tlsSocket);
-            });
-
-            tlsSocket.on('error', reject);
-        });
-
-        req.on('error', reject);
-        req.setTimeout(10000, () => {
-            req.destroy();
-            reject(new Error('Proxy connect timeout'));
-        });
-
-        req.end();
-    });
+let agent = null;
+if (FIXIE_URL) {
+    agent = new HttpsProxyAgent(FIXIE_URL);
 }
 
-function makeProxiedRequest(targetUrl, method, headers, body) {
-    return new Promise(async (resolve, reject) => {
-        const parsed = new URL(targetUrl);
-
-        try {
-            const socket = await connectThroughProxy(parsed.hostname);
-
-            const reqOptions = {
-                hostname: parsed.hostname,
-                path: parsed.pathname + parsed.search,
-                method: method,
-                headers: {
-                    ...headers,
-                    'Host': parsed.hostname,
-                },
-                socket: socket,
-                createConnection: () => socket,
-            };
-
-            const req = https.request(reqOptions, (res) => {
-                let data = '';
-                res.on('data', (chunk) => data += chunk);
-                res.on('end', () => {
-                    resolve({ statusCode: res.statusCode, body: data });
-                });
-            });
-
-            req.on('error', reject);
-            req.setTimeout(15000, () => {
-                req.destroy();
-                reject(new Error('Request timeout'));
-            });
-
-            if (body) req.write(body);
-            req.end();
-        } catch (err) {
-            reject(err);
-        }
-    });
-}
-
-function makeDirectRequest(targetUrl, method, headers, body) {
+function makeRequest(targetUrl, method, headers, body) {
     return new Promise((resolve, reject) => {
         const parsed = new URL(targetUrl);
 
-        const req = https.request({
+        const options = {
             hostname: parsed.hostname,
             port: 443,
             path: parsed.pathname + parsed.search,
             method: method,
-            headers: { ...headers, Host: parsed.hostname },
-        }, (res) => {
+            headers: {
+                ...headers,
+                'Host': parsed.hostname,
+            },
+        };
+
+        if (agent) {
+            options.agent = agent;
+        }
+
+        const req = https.request(options, (res) => {
             let data = '';
             res.on('data', (chunk) => data += chunk);
-            res.on('end', () => {
-                resolve({ statusCode: res.statusCode, body: data });
-            });
+            res.on('end', () => resolve({ statusCode: res.statusCode, body: data }));
         });
 
-        req.on('error', reject);
+        req.on('error', (err) => reject(err));
         req.setTimeout(15000, () => {
             req.destroy();
-            reject(new Error('Request timeout'));
+            reject(new Error('timeout'));
         });
 
         if (body) req.write(body);
@@ -137,17 +63,10 @@ async function proxyRequest(event) {
     const targetUrl = `${target}/${rest.join('/')}${url.search}`;
 
     const headers = {};
-    const forwardHeaders = [
-        'content-type',
-        'x-bapi-api-key',
-        'x-bapi-timestamp',
-        'x-bapi-recv-window',
-        'x-bapi-sign',
-        'x-mbx-apikey',
-    ];
-
     for (const [key, value] of event.request.headers) {
-        if (forwardHeaders.includes(key.toLowerCase())) {
+        const k = key.toLowerCase();
+        if (k === 'content-type' || k === 'x-bapi-api-key' || k === 'x-bapi-timestamp' ||
+            k === 'x-bapi-recv-window' || k === 'x-bapi-sign' || k === 'x-mbx-apikey') {
             headers[key] = value;
         }
     }
@@ -158,17 +77,25 @@ async function proxyRequest(event) {
     }
 
     try {
-        const result = FIXIE_URL
-            ? await makeProxiedRequest(targetUrl, event.request.method, headers, body)
-            : await makeDirectRequest(targetUrl, event.request.method, headers, body);
-
+        const result = await makeRequest(targetUrl, event.request.method, headers, body);
         return new Response(result.body, {
             status: result.statusCode,
             headers: { 'Content-Type': 'application/json' },
         });
     } catch (err) {
-        console.error(`Proxy error [${exchange}]:`, err.message);
-        return new Response(JSON.stringify({ error: err.message }), { status: 502 });
+        // Log the FULL error for debugging
+        console.error(`Proxy error [${exchange}]:`, {
+            message: err.message,
+            code: err.code,
+            stack: err.stack?.split('\n')[0],
+            targetUrl,
+            fixieConfigured: !!FIXIE_URL,
+        });
+        return new Response(JSON.stringify({
+            error: err.message,
+            code: err.code,
+            fixie: !!FIXIE_URL,
+        }), { status: 502 });
     }
 }
 
