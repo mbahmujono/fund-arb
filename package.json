@@ -1,0 +1,31 @@
+{
+	"name": "fund-arb",
+	"private": true,
+	"version": "0.0.1",
+	"type": "module",
+	"scripts": {
+		"server": "bun run server/index.js",
+		"dev:all": "bun run server & bun run dev",
+		"dev": "vite dev",
+		"build": "vite build",
+		"preview": "vite preview",
+		"prepare": "svelte-kit sync || echo ''"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-node": "^5.5.3",
+		"@sveltejs/kit": "^2.50.2",
+		"@sveltejs/vite-plugin-svelte": "^6.2.4",
+		"@tailwindcss/vite": "^4.2.1",
+		"svelte": "^5.51.0",
+		"tailwindcss": "^4.2.1",
+		"vite": "^7.3.1"
+	},
+	"dependencies": {
+		"axios": "^1.13.5",
+		"cors": "^2.8.6",
+		"express": "^5.2.1",
+		"http-proxy-middleware": "^3.0.5",
+		"lucide-svelte": "^0.575.0",
+		"uuid": "^13.0.0"
+	}
+}

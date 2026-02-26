@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #0a0b0d;
+  --color-surface: #111318;
+  --color-surface-2: #181b22;
+  --color-border: #1e2230;
+  --color-border-active: #2a3045;
+  --color-text: #e4e7ef;
+  --color-text-dim: #6b7394;
+  --color-text-muted: #3d4460;
+  --color-green: #00e676;
+  --color-green-dim: #00e67620;
+  --color-red: #ff5252;
+  --color-red-dim: #ff525220;
+  --color-blue: #448aff;
+  --color-blue-dim: #448aff18;
+  --color-amber: #ffc107;
+  --color-amber-dim: #ffc10718;
+  --font-mono: 'JetBrains Mono', monospace;
+  --font-sans: 'Outfit', sans-serif;
+}
+
+@layer base {
+  body {
+    background: var(--color-bg);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+  }
+}
+
+/* Custom scrollbars */
+.custom-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.custom-scroll::-webkit-scrollbar-track {
+  background: var(--color-surface-2);
+  border-radius: 3px;
+}
+
+.custom-scroll::-webkit-scrollbar-thumb {
+  background: var(--color-border-active);
+  border-radius: 3px;
+  transition: background 0.2s;
+}
+
+.custom-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-muted);
+}
+
+.custom-scroll::-webkit-scrollbar-corner {
+  background: var(--color-surface-2);
+}
+
+/* Firefox */
+.custom-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-active) var(--color-surface-2);
+}
