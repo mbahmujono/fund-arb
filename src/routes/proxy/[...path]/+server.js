@@ -1,5 +1,7 @@
 import { env } from '$env/dynamic/private';
-import axios from 'axios';
+import http from 'http';
+import https from 'https';
+import tls from 'tls';
 
 const FIXIE_URL = env.FIXIE_URL;
 const TARGETS = {
@@ -7,24 +9,119 @@ const TARGETS = {
     binance: 'https://fapi.binance.com',
 };
 
-function getProxyConfig() {
-    if (!FIXIE_URL) return {};
+function connectThroughProxy(targetHost) {
+    return new Promise((resolve, reject) => {
+        const proxy = new URL(FIXIE_URL);
+        const auth = Buffer.from(`${proxy.username}:${proxy.password}`).toString('base64');
 
-    const url = new URL(FIXIE_URL);
-    return {
-        proxy: {
-            protocol: 'http',
-            host: url.hostname,
-            port: parseInt(url.port),
-            auth: {
-                username: url.username,
-                password: url.password,
+        const req = http.request({
+            host: proxy.hostname,
+            port: parseInt(proxy.port),
+            method: 'CONNECT',
+            path: `${targetHost}:443`,
+            headers: {
+                'Proxy-Authorization': `Basic ${auth}`,
+                'Host': `${targetHost}:443`,
             },
-        },
-    };
+        });
+
+        req.on('connect', (res, socket) => {
+            if (res.statusCode !== 200) {
+                socket.destroy();
+                reject(new Error(`Proxy CONNECT failed: ${res.statusCode}`));
+                return;
+            }
+
+            const tlsSocket = tls.connect({
+                host: targetHost,
+                socket: socket,
+                servername: targetHost,
+            }, () => {
+                resolve(tlsSocket);
+            });
+
+            tlsSocket.on('error', reject);
+        });
+
+        req.on('error', reject);
+        req.setTimeout(10000, () => {
+            req.destroy();
+            reject(new Error('Proxy connect timeout'));
+        });
+
+        req.end();
+    });
 }
 
-const proxyConfig = getProxyConfig();
+function makeProxiedRequest(targetUrl, method, headers, body) {
+    return new Promise(async (resolve, reject) => {
+        const parsed = new URL(targetUrl);
+
+        try {
+            const socket = await connectThroughProxy(parsed.hostname);
+
+            const reqOptions = {
+                hostname: parsed.hostname,
+                path: parsed.pathname + parsed.search,
+                method: method,
+                headers: {
+                    ...headers,
+                    'Host': parsed.hostname,
+                },
+                socket: socket,
+                createConnection: () => socket,
+            };
+
+            const req = https.request(reqOptions, (res) => {
+                let data = '';
+                res.on('data', (chunk) => data += chunk);
+                res.on('end', () => {
+                    resolve({ statusCode: res.statusCode, body: data });
+                });
+            });
+
+            req.on('error', reject);
+            req.setTimeout(15000, () => {
+                req.destroy();
+                reject(new Error('Request timeout'));
+            });
+
+            if (body) req.write(body);
+            req.end();
+        } catch (err) {
+            reject(err);
+        }
+    });
+}
+
+function makeDirectRequest(targetUrl, method, headers, body) {
+    return new Promise((resolve, reject) => {
+        const parsed = new URL(targetUrl);
+
+        const req = https.request({
+            hostname: parsed.hostname,
+            port: 443,
+            path: parsed.pathname + parsed.search,
+            method: method,
+            headers: { ...headers, Host: parsed.hostname },
+        }, (res) => {
+            let data = '';
+            res.on('data', (chunk) => data += chunk);
+            res.on('end', () => {
+                resolve({ statusCode: res.statusCode, body: data });
+            });
+        });
+
+        req.on('error', reject);
+        req.setTimeout(15000, () => {
+            req.destroy();
+            reject(new Error('Request timeout'));
+        });
+
+        if (body) req.write(body);
+        req.end();
+    });
+}
 
 async function proxyRequest(event) {
     const path = event.params.path;
@@ -39,7 +136,6 @@ async function proxyRequest(event) {
 
     const targetUrl = `${target}/${rest.join('/')}${url.search}`;
 
-    // Forward relevant headers
     const headers = {};
     const forwardHeaders = [
         'content-type',
@@ -56,24 +152,18 @@ async function proxyRequest(event) {
         }
     }
 
-    let data = undefined;
+    let body = null;
     if (event.request.method !== 'GET' && event.request.method !== 'HEAD') {
-        data = await event.request.text();
+        body = await event.request.text();
     }
 
     try {
-        const response = await axios({
-            method: event.request.method.toLowerCase(),
-            url: targetUrl,
-            headers,
-            data,
-            ...proxyConfig,
-            validateStatus: () => true, // don't throw on 4xx/5xx
-            timeout: 15000,
-        });
+        const result = FIXIE_URL
+            ? await makeProxiedRequest(targetUrl, event.request.method, headers, body)
+            : await makeDirectRequest(targetUrl, event.request.method, headers, body);
 
-        return new Response(JSON.stringify(response.data), {
-            status: response.status,
+        return new Response(result.body, {
+            status: result.statusCode,
             headers: { 'Content-Type': 'application/json' },
         });
     } catch (err) {
