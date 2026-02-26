@@ -1,8 +1,7 @@
 import { env } from '$env/dynamic/private';
-import { ProxyAgent, fetch as undiciFetch } from 'undici';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 
 const FIXIE_URL = env.FIXIE_URL;
-
 const TARGETS = {
     bybit: 'https://api.bybit.com',
     binance: 'https://fapi.binance.com',
@@ -21,52 +20,53 @@ async function proxyRequest(event) {
 
     const targetUrl = `${target}/${rest.join('/')}${url.search}`;
 
-    // Forward ALL headers except host-related
+    // Forward relevant headers
     const headers = {};
-    const skipHeaders = ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding'];
+    const forwardHeaders = [
+        'content-type',
+        'x-bapi-api-key',
+        'x-bapi-timestamp',
+        'x-bapi-recv-window',
+        'x-bapi-sign',
+        'x-mbx-apikey',
+    ];
 
     for (const [key, value] of event.request.headers) {
-        if (!skipHeaders.includes(key.toLowerCase())) {
+        if (forwardHeaders.includes(key.toLowerCase())) {
             headers[key] = value;
         }
     }
 
-    // Body for non-GET
     let body = null;
     if (event.request.method !== 'GET' && event.request.method !== 'HEAD') {
         body = await event.request.text();
-        if (body) {
-            headers['content-length'] = Buffer.byteLength(body).toString();
-        }
-    }
-
-    const fetchOptions = {
-        method: event.request.method,
-        headers,
-        body,
-    };
-
-    if (FIXIE_URL) {
-        fetchOptions.dispatcher = new ProxyAgent(FIXIE_URL);
     }
 
     try {
-        const response = await undiciFetch(targetUrl, fetchOptions);
-        const data = await response.text();
-
-        // Forward response headers
-        const responseHeaders = {
-            'Content-Type': response.headers.get('content-type') || 'application/json',
-            'Access-Control-Allow-Origin': '*',
+        const fetchOptions = {
+            method: event.request.method,
+            headers,
+            body,
         };
+
+        // Use Fixie proxy agent in production
+        if (FIXIE_URL) {
+            const agent = new HttpsProxyAgent(FIXIE_URL);
+            fetchOptions.agent = agent;
+        }
+
+        // Use node-fetch which supports agent option
+        const nodeFetch = (await import('node-fetch')).default;
+        const response = await nodeFetch(targetUrl, fetchOptions);
+        const data = await response.text();
 
         return new Response(data, {
             status: response.status,
-            headers: responseHeaders,
+            headers: { 'Content-Type': 'application/json' },
         });
     } catch (err) {
-        console.error(`Proxy error [${exchange}]:`, err.message);
-        return new Response(JSON.stringify({ error: err.message, target: targetUrl }), { status: 502 });
+        console.error(`Proxy error [${exchange}]:`, err);
+        return new Response(JSON.stringify({ error: err.message }), { status: 502 });
     }
 }
 

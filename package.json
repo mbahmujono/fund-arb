@@ -27,7 +27,9 @@
 		"cors": "^2.8.6",
 		"express": "^5.2.1",
 		"http-proxy-middleware": "^3.0.5",
+		"https-proxy-agent": "^7.0.6",
 		"lucide-svelte": "^0.575.0",
+		"node-fetch": "^3.3.2",
 		"undici": "^7.22.0",
 		"uuid": "^13.0.0"
 	}
