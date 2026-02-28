@@ -209,6 +209,34 @@ router.get('/snapshots', (req, res) => {
     res.json(rows);
 });
 
+// ============ SYNC (backfill from exchange history) ============
+
+router.post('/sync/positions', (req, res) => {
+    const { positions } = req.body;
+    if (!Array.isArray(positions)) return res.status(400).json({ error: 'positions must be array' });
+
+    const stmt = db.prepare(`
+        INSERT OR IGNORE INTO positions
+        (arb_id, symbol, pair, bybit_side, binance_side, bybit_entry_price,
+         binance_entry_price, qty, notional, leverage, opened_at,
+         closed_at, status, close_pnl, total_funding, total_fees, net_pnl)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `);
+
+    db.transaction((items) => {
+        for (const p of items) stmt.run(
+            p.arb_id, p.symbol, p.pair,
+            p.bybit_side, p.binance_side,
+            p.bybit_entry_price, p.binance_entry_price,
+            p.qty, p.notional, p.leverage,
+            p.opened_at, p.closed_at, p.status,
+            p.close_pnl, p.total_funding, p.total_fees, p.net_pnl
+        );
+    })(positions);
+
+    res.json({ inserted: positions.length });
+});
+
 // ============ ANALYTICS ============
 
 // Daily PnL breakdown

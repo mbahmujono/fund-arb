@@ -1,0 +1,20 @@
+services:
+  app:
+    image: ghcr.io/${GITHUB_REPOSITORY:-fund-arb/fund-arb}:latest
+    # Uncomment below to build locally instead of pulling from registry:
+    # build: .
+    ports:
+      - "3000:3000"
+    env_file: .env
+    environment:
+      - NODE_ENV=production
+      - DB_PATH=/app/data/funding-arb.db
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "bun -e \"fetch('http://localhost:3000/health').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 10s
+      start_period: 15s
+      retries: 3

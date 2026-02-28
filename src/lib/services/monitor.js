@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
 import { apiKeys, feeConfig, positions, balances } from '$lib/store.js';
-import { roundQty } from '$lib/services/funding.js';
+import { roundQty, binanceFundingIntervals } from '$lib/services/funding.js';
 import { BYBIT_BASE, BINANCE_BASE } from '$lib/config.js';
 
 /**
@@ -214,8 +214,10 @@ async function checkFundingDirection(pos, keys) {
         }
 
         // Check if the spread has flipped (we're now on the wrong side)
-        const bybitHourly = bybitRate / 8; // approximate
-        const binanceHourly = binanceRate / 8;
+        const bybitIntervalH = parseInt(bybitTicker.data.result.list[0]?.fundingIntervalHour) || 8;
+        const binanceIntervalH = binanceFundingIntervals[pos.symbol] || 8;
+        const bybitHourly = bybitRate / bybitIntervalH;
+        const binanceHourly = binanceRate / binanceIntervalH;
         const currentSpread = Math.abs(bybitHourly - binanceHourly);
 
         // Determine if our direction is still profitable

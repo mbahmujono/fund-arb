@@ -1,6 +1,19 @@
 import axios from 'axios';
 import { BINANCE_BASE } from '$lib/config.js';
 
+let timeOffset = 0;
+
+async function syncTime() {
+    const res = await axios.get(`${BINANCE_BASE}/fapi/v1/time`);
+    timeOffset = res.data.serverTime - Date.now();
+}
+
+syncTime().catch(() => {});
+
+function now() {
+    return Date.now() + timeOffset;
+}
+
 async function createSignature(secret, params) {
     const encoder = new TextEncoder();
     const key = await crypto.subtle.importKey(
@@ -19,7 +32,7 @@ async function createSignature(secret, params) {
 export async function placeBinanceOrder({ apiKey, apiSecret, symbol, side, qty, leverage }) {
     // Set leverage first
     try {
-        const levParams = `symbol=${symbol}&leverage=${leverage}&timestamp=${Date.now()}`;
+        const levParams = `symbol=${symbol}&leverage=${leverage}&timestamp=${now()}`;
         const levSig = await createSignature(apiSecret, levParams);
         await axios.post(`${BINANCE_BASE}/fapi/v1/leverage?${levParams}&signature=${levSig}`, null, {
             headers: { 'X-MBX-APIKEY': apiKey },
@@ -29,7 +42,7 @@ export async function placeBinanceOrder({ apiKey, apiSecret, symbol, side, qty, 
     }
 
     // Place order
-    const timestamp = Date.now();
+    const timestamp = now();
     const params = `symbol=${symbol}&side=${side}&type=MARKET&quantity=${qty}&timestamp=${timestamp}`;
     const signature = await createSignature(apiSecret, params);
 
@@ -46,7 +59,7 @@ export async function placeBinanceOrder({ apiKey, apiSecret, symbol, side, qty, 
 }
 
 export async function getBinanceBalance(apiKey, apiSecret) {
-    const timestamp = Date.now();
+    const timestamp = now();
     const params = `timestamp=${timestamp}`;
     const signature = await createSignature(apiSecret, params);
 
@@ -58,7 +71,7 @@ export async function getBinanceBalance(apiKey, apiSecret) {
 }
 
 export async function getBinancePositions(apiKey, apiSecret) {
-    const timestamp = Date.now();
+    const timestamp = now();
     const params = `timestamp=${timestamp}`;
     const signature = await createSignature(apiSecret, params);
 
@@ -74,7 +87,7 @@ export async function getBinancePositions(apiKey, apiSecret) {
 }
 
 export async function getBinanceIncomeHistory(apiKey, apiSecret, symbol, incomeType = 'FUNDING_FEE', limit = 50) {
-    const timestamp = Date.now();
+    const timestamp = now();
     const params = `symbol=${symbol}&incomeType=${incomeType}&limit=${limit}&timestamp=${timestamp}`;
     const signature = await createSignature(apiSecret, params);
 
@@ -89,8 +102,18 @@ export async function getBinanceIncomeHistory(apiKey, apiSecret, symbol, incomeT
     }
 }
 
+export async function getBinanceAllIncome(apiKey, apiSecret, incomeType, limit = 1000) {
+    const timestamp = now();
+    const params = `incomeType=${incomeType}&limit=${limit}&recvWindow=10000&timestamp=${timestamp}`;
+    const signature = await createSignature(apiSecret, params);
+    const res = await axios.get(`${BINANCE_BASE}/fapi/v1/income?${params}&signature=${signature}`, {
+        headers: { 'X-MBX-APIKEY': apiKey },
+    });
+    return res.data;
+}
+
 export async function closeBinancePosition({ apiKey, apiSecret, symbol, side, qty }) {
-    const timestamp = Date.now();
+    const timestamp = now();
     const params = `symbol=${symbol}&side=${side}&type=MARKET&quantity=${qty}&reduceOnly=true&timestamp=${timestamp}`;
     const signature = await createSignature(apiSecret, params);
 
@@ -107,7 +130,7 @@ export async function closeBinancePosition({ apiKey, apiSecret, symbol, side, qt
 }
 
 export async function placeBinanceLimitOrder({ apiKey, apiSecret, symbol, side, qty, price }) {
-    const timestamp = Date.now();
+    const timestamp = now();
     const params = `symbol=${symbol}&side=${side}&type=LIMIT&quantity=${qty}&price=${price}&timeInForce=GTX&reduceOnly=true&timestamp=${timestamp}`;
     const signature = await createSignature(apiSecret, params);
 
@@ -124,7 +147,7 @@ export async function placeBinanceLimitOrder({ apiKey, apiSecret, symbol, side, 
 }
 
 export async function cancelBinanceOrder({ apiKey, apiSecret, symbol, orderId }) {
-    const timestamp = Date.now();
+    const timestamp = now();
     const params = `symbol=${symbol}&orderId=${orderId}&timestamp=${timestamp}`;
     const signature = await createSignature(apiSecret, params);
 
@@ -140,7 +163,7 @@ export async function cancelBinanceOrder({ apiKey, apiSecret, symbol, orderId })
 }
 
 export async function getBinanceOrderStatus({ apiKey, apiSecret, symbol, orderId }) {
-    const timestamp = Date.now();
+    const timestamp = now();
     const params = `symbol=${symbol}&orderId=${orderId}&timestamp=${timestamp}`;
     const signature = await createSignature(apiSecret, params);
 

@@ -1,6 +1,7 @@
 <script>
     import { onMount } from 'svelte';
-  
+    import { apiKeys } from '$lib/store.js';
+
     let overview = $state(null);
     let equityCurve = $state([]);
     let dailyPnl = $state([]);
@@ -13,6 +14,34 @@
     let activeTab = $state('overview');
     let tradeFilter = $state('all'); // all, open, closed
     let days = $state(30);
+
+    // Sync state
+    let keys = $derived($apiKeys);
+    let keysSet = $derived(!!(keys.bybitKey && keys.bybitSecret && keys.binanceKey && keys.binanceSecret));
+    let syncing = $state(false);
+    let syncLogs = $state([]);
+    let syncResult = $state(null);
+    let syncExpanded = $state(false);
+
+    async function runSync() {
+        if (syncing || !keysSet) return;
+        syncing = true;
+        syncLogs = [];
+        syncResult = null;
+        syncExpanded = true;
+        try {
+            const { syncFromExchanges } = await import('$lib/services/sync.js');
+            syncResult = await syncFromExchanges(
+                { bybitKey: keys.bybitKey, bybitSecret: keys.bybitSecret, binanceKey: keys.binanceKey, binanceSecret: keys.binanceSecret },
+                (msg, type) => { syncLogs = [...syncLogs, { msg, type, time: new Date().toLocaleTimeString() }]; }
+            );
+            await loadData();
+        } catch (err) {
+            syncLogs = [...syncLogs, { msg: `Error: ${err.message}`, type: 'error', time: new Date().toLocaleTimeString() }];
+        } finally {
+            syncing = false;
+        }
+    }
   
     async function loadData() {
       loading = true;
@@ -158,12 +187,40 @@
           onclick={loadData}>
           ↻ Refresh
         </button>
+        <button
+          class="px-3 py-2 rounded-lg text-xs font-mono border border-border text-text-dim bg-surface-2 hover:border-border-active hover:text-text transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          onclick={runSync}
+          disabled={syncing || !keysSet}
+          title={!keysSet ? 'Set API keys first' : 'Sync position & funding history from exchanges'}
+        >
+          {syncing ? 'Syncing...' : '⟳ Sync History'}
+        </button>
         <a href="/" class="px-3 py-2 rounded-lg text-xs font-mono border border-border text-text-dim bg-surface-2 hover:border-border-active hover:text-text transition-all">
           ← Dashboard
         </a>
       </div>
     </div>
   
+    {#if syncExpanded && syncLogs.length > 0}
+    <div class="bg-surface border border-border rounded-xl mb-6 overflow-hidden">
+      <div class="flex items-center justify-between px-4 py-2.5 border-b border-border">
+        <span class="text-xs font-semibold text-text-muted uppercase tracking-widest">Sync Log</span>
+        {#if syncResult}
+          <span class="text-xs font-mono text-green">
+            {syncResult.positions} positions · {syncResult.funding} funding · {syncResult.unmatched} unmatched
+          </span>
+        {/if}
+      </div>
+      <div class="max-h-[150px] overflow-y-auto px-4 py-2 font-mono text-[11px] space-y-0.5">
+        {#each syncLogs as log}
+          <div class="{log.type === 'error' ? 'text-red' : log.type === 'success' ? 'text-green' : log.type === 'warn' ? 'text-amber' : 'text-text-muted'}">
+            <span class="text-text-dim mr-2">{log.time}</span>{log.msg}
+          </div>
+        {/each}
+      </div>
+    </div>
+    {/if}
+
     {#if loading}
       <div class="text-center py-20 text-text-muted font-mono text-sm animate-pulse">Loading analytics...</div>
     {:else}

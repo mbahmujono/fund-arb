@@ -1,9 +1,21 @@
 import axios from 'axios';
 import { BYBIT_BASE } from '$lib/config.js';
 
+let timeOffset = 0;
+
+async function syncTime() {
+    const res = await axios.get(`${BYBIT_BASE}/v5/market/time`);
+    const serverTime = parseInt(res.data.result.timeSecond) * 1000;
+    timeOffset = serverTime - Date.now();
+}
+
+syncTime().catch(() => {});
+
+function now() {
+    return (Date.now() + timeOffset).toString();
+}
+
 function createSignature(secret, params) {
-    // We need crypto-js for HMAC in the browser
-    // But we can use the Web Crypto API instead
     const encoder = new TextEncoder();
     return crypto.subtle
         .importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
@@ -12,7 +24,7 @@ function createSignature(secret, params) {
 }
 
 export async function placeBybitOrder({ apiKey, apiSecret, symbol, side, qty, leverage }) {
-    const timestamp = Date.now().toString();
+    const timestamp = now();
     const recvWindow = '5000';
 
     // Set leverage first
@@ -51,7 +63,7 @@ export async function placeBybitOrder({ apiKey, apiSecret, symbol, side, qty, le
         positionIdx: side === 'Buy' ? 1 : 2, // hedge mode: 1=long, 2=short
     });
 
-    const orderTimestamp = Date.now().toString();
+    const orderTimestamp = now();
     const orderSign = await createSignature(apiSecret, orderTimestamp + apiKey + recvWindow + orderBody);
 
     const res = await axios.post(`${BYBIT_BASE}/v5/order/create`, orderBody, {
@@ -72,7 +84,7 @@ export async function placeBybitOrder({ apiKey, apiSecret, symbol, side, qty, le
 }
 
 export async function getBybitBalance(apiKey, apiSecret) {
-    const timestamp = Date.now().toString();
+    const timestamp = now();
     const recvWindow = '5000';
     const queryString = `accountType=UNIFIED`;
     const signPayload = timestamp + apiKey + recvWindow + queryString;
@@ -96,7 +108,7 @@ export async function getBybitBalance(apiKey, apiSecret) {
 }
 
 export async function getBybitPositions(apiKey, apiSecret) {
-    const timestamp = Date.now().toString();
+    const timestamp = now();
     const recvWindow = '5000';
     const queryString = `category=linear&settleCoin=USDT`;
     const signPayload = timestamp + apiKey + recvWindow + queryString;
@@ -120,7 +132,7 @@ export async function getBybitPositions(apiKey, apiSecret) {
   }
 
 export async function getBybitFundingHistory(apiKey, apiSecret, symbol, limit = 50) {
-    const timestamp = Date.now().toString();
+    const timestamp = now();
     const recvWindow = '5000';
     const queryString = `category=linear&symbol=${symbol}&limit=${limit}`;
     const signPayload = timestamp + apiKey + recvWindow + queryString;
@@ -144,7 +156,7 @@ export async function getBybitFundingHistory(apiKey, apiSecret, symbol, limit = 
 }
 
 export async function getBybitFundingIncome(apiKey, apiSecret, symbol) {
-    const timestamp = Date.now().toString();
+    const timestamp = now();
     const recvWindow = '5000';
     const queryString = `category=linear&symbol=${symbol}&execType=Funding&limit=50`;
     const signPayload = timestamp + apiKey + recvWindow + queryString;
@@ -192,8 +204,26 @@ export async function getBybitFundingIncome(apiKey, apiSecret, symbol) {
     });
   }
 
+export async function getBybitAllClosedPnl(apiKey, apiSecret, limit = 200) {
+    const timestamp = now();
+    const recvWindow = '5000';
+    const queryString = `category=linear&limit=${limit}`;
+    const sign = await createSignature(apiSecret, timestamp + apiKey + recvWindow + queryString);
+    const res = await axios.get(`${BYBIT_BASE}/v5/position/closed-pnl`, {
+        params: { category: 'linear', limit },
+        headers: {
+            'X-BAPI-API-KEY': apiKey,
+            'X-BAPI-TIMESTAMP': timestamp,
+            'X-BAPI-RECV-WINDOW': recvWindow,
+            'X-BAPI-SIGN': sign,
+        },
+    });
+    if (res.data.retCode !== 0) throw new Error(`Bybit: ${res.data.retMsg}`);
+    return res.data.result.list;
+}
+
 export async function closeBybitPosition({ apiKey, apiSecret, symbol, side, qty }) {
-    const timestamp = Date.now().toString();
+    const timestamp = now();
     const recvWindow = '5000';
 
     const orderBody = JSON.stringify({
@@ -227,7 +257,7 @@ export async function closeBybitPosition({ apiKey, apiSecret, symbol, side, qty 
   }
 
 export async function placeBybitLimitOrder({ apiKey, apiSecret, symbol, side, qty, price }) {
-    const timestamp = Date.now().toString();
+    const timestamp = now();
     const recvWindow = '5000';
 
     const orderBody = JSON.stringify({
@@ -262,7 +292,7 @@ export async function placeBybitLimitOrder({ apiKey, apiSecret, symbol, side, qt
 }
 
 export async function cancelBybitOrder({ apiKey, apiSecret, symbol, orderId }) {
-    const timestamp = Date.now().toString();
+    const timestamp = now();
     const recvWindow = '5000';
 
     const body = JSON.stringify({
@@ -287,7 +317,7 @@ export async function cancelBybitOrder({ apiKey, apiSecret, symbol, orderId }) {
 }
 
 export async function getBybitOrderStatus({ apiKey, apiSecret, symbol, orderId }) {
-    const timestamp = Date.now().toString();
+    const timestamp = now();
     const recvWindow = '5000';
     const queryString = `category=linear&symbol=${symbol}&orderId=${orderId}`;
     const signPayload = timestamp + apiKey + recvWindow + queryString;

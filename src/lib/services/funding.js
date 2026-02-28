@@ -5,7 +5,7 @@ import { BYBIT_BASE, BINANCE_BASE } from '$lib/config.js';
 export const instrumentInfo = {};
 
 // Cache Binance funding intervals
-const binanceFundingIntervals = {};
+export const binanceFundingIntervals = {};
 
 export async function fetchInstrumentInfo() {
     try {
@@ -73,7 +73,7 @@ export async function fetchFundingRates() {
                     rate: parseFloat(t.fundingRate) * 100,
                     price: parseFloat(t.lastPrice),
                     volume: parseFloat(t.turnover24h) / 1e6,
-                    intervalMin: info?.bybitIntervalMin || 480,
+                    intervalMin: parseInt(t.fundingIntervalHour) * 60 || info?.bybitIntervalMin || 480,
                 };
             }
         }
