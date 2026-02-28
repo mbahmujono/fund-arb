@@ -14,19 +14,12 @@ function now() {
     return Date.now() + timeOffset;
 }
 
-async function createSignature(secret, params) {
-    const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-        'raw',
-        encoder.encode(secret),
-        { name: 'HMAC', hash: 'SHA-256' },
-        false,
-        ['sign']
-    );
-    const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(params));
-    return Array.from(new Uint8Array(sig))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
+import { hmac } from '@noble/hashes/hmac';
+import { sha256 } from '@noble/hashes/sha256';
+import { utf8ToBytes, bytesToHex } from '@noble/hashes/utils';
+
+function createSignature(secret, params) {
+    return bytesToHex(hmac(sha256, utf8ToBytes(secret), utf8ToBytes(params)));
 }
 
 export async function placeBinanceOrder({ apiKey, apiSecret, symbol, side, qty, leverage }) {
