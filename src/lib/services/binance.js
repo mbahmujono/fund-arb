@@ -14,12 +14,10 @@ function now() {
     return Date.now() + timeOffset;
 }
 
-import { hmac } from '@noble/hashes/hmac';
-import { sha256 } from '@noble/hashes/sha256';
-import { utf8ToBytes, bytesToHex } from '@noble/hashes/utils';
+import CryptoJS from 'crypto-js';
 
 function createSignature(secret, params) {
-    return bytesToHex(hmac(sha256, utf8ToBytes(secret), utf8ToBytes(params)));
+    return CryptoJS.HmacSHA256(params, secret).toString(CryptoJS.enc.Hex);
 }
 
 export async function placeBinanceOrder({ apiKey, apiSecret, symbol, side, qty, leverage }) {
