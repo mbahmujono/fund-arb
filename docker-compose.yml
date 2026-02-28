@@ -1,6 +1,6 @@
 services:
   app:
-    image: ghcr.io/${GITHUB_REPOSITORY:-fund-arb/fund-arb}:latest
+    image: ghcr.io/mbahmujono/fund-arb:latest
     # Uncomment below to build locally instead of pulling from registry:
     # build: .
     ports:
