@@ -81,6 +81,11 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_funding_arb_id ON funding_history(arb_id);
   CREATE INDEX IF NOT EXISTS idx_funding_settled ON funding_history(settled_at);
   CREATE INDEX IF NOT EXISTS idx_snapshots_captured ON snapshots(captured_at);
+
+  CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 `);
 
 export default db;

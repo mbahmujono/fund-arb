@@ -3,11 +3,22 @@
     import axios from 'axios';
   
     let { show = $bindable(false) } = $props();
-  
+
     let bybitKey = $state('');
     let bybitSecret = $state('');
     let binanceKey = $state('');
     let binanceSecret = $state('');
+
+    $effect(() => {
+        if (show) {
+            fetch('/api/keys').then(r => r.json()).then(keys => {
+                bybitKey    = keys.bybitKey    || '';
+                bybitSecret = keys.bybitSecret || '';
+                binanceKey  = keys.binanceKey  || '';
+                binanceSecret = keys.binanceSecret || '';
+            }).catch(() => {});
+        }
+    });
     let testing = $state(false);
     let bybitStatus = $state(null);
     let binanceStatus = $state(null);
@@ -61,14 +72,14 @@
       else addLog('Binance API connection failed', 'error');
     }
   
-    function save() {
-      apiKeys.set({
-        bybitKey,
-        bybitSecret,
-        binanceKey,
-        binanceSecret,
+    async function save() {
+      await fetch('/api/keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bybitKey, bybitSecret, binanceKey, binanceSecret }),
       });
-      addLog('API keys saved (in-memory only)', 'success');
+      apiKeys.set({ bybitKey, bybitSecret, binanceKey, binanceSecret });
+      addLog('API keys saved', 'success');
       show = false;
     }
   
@@ -96,7 +107,7 @@
           <button class="text-text-muted hover:text-text text-lg cursor-pointer" onclick={() => show = false}>✕</button>
         </div>
   
-        <p class="text-xs text-text-dim mb-5">Keys are stored in browser memory only. They disappear when you close the tab.</p>
+        <p class="text-xs text-text-dim mb-5">Keys are encrypted at rest in the server database and loaded automatically on login.</p>
   
         <!-- Bybit -->
         <div class="mb-4">

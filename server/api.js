@@ -327,4 +327,31 @@ router.get('/analytics/equity-curve', (req, res) => {
     res.json(rows);
 });
 
+// ============ API KEYS ============
+
+router.get('/keys', (req, res) => {
+    const rows = db.prepare(
+        'SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)'
+    ).all('bybit_key', 'bybit_secret', 'binance_key', 'binance_secret');
+    const m = Object.fromEntries(rows.map(r => [r.key, r.value]));
+    res.json({
+        bybitKey:      m.bybit_key      || '',
+        bybitSecret:   m.bybit_secret   || '',
+        binanceKey:    m.binance_key    || '',
+        binanceSecret: m.binance_secret || '',
+    });
+});
+
+router.post('/keys', (req, res) => {
+    const { bybitKey, bybitSecret, binanceKey, binanceSecret } = req.body;
+    const stmt = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+    db.transaction(() => {
+        stmt.run('bybit_key',      bybitKey      ?? '');
+        stmt.run('bybit_secret',   bybitSecret   ?? '');
+        stmt.run('binance_key',    binanceKey    ?? '');
+        stmt.run('binance_secret', binanceSecret ?? '');
+    })();
+    res.json({ ok: true });
+});
+
 export default router;

@@ -1,8 +1,22 @@
 <script>
 	import './app.css';
 	import favicon from '$lib/assets/favicon.svg';
+	import { onMount } from 'svelte';
+	import { apiKeys } from '$lib/store.js';
 
 	let { children } = $props();
+
+	onMount(async () => {
+		try {
+			const res = await fetch('/api/keys');
+			if (res.ok) {
+				const keys = await res.json();
+				if (keys.bybitKey || keys.binanceKey) {
+					apiKeys.set(keys);
+				}
+			}
+		} catch {}
+	});
 </script>
 
 <svelte:head>
