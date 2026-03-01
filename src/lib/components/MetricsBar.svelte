@@ -17,6 +17,7 @@
     pos.reduce((s, p) => s + (p.binance?.unrealisedPnl || 0), 0)
   );
   let binanceEquity = $derived(bal.binanceBalance + binanceUnrealizedPnl);
+  let totalEquity = $derived(bal.bybitBalance + binanceEquity);
 </script>
 
 <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
@@ -37,18 +38,11 @@
   </div>
   <div class="bg-surface border border-border rounded-xl p-5 hover:border-border-active transition-colors">
     <div class="text-[11px] uppercase tracking-widest text-text-muted font-medium mb-2">Margin Balance</div>
-    <div class="font-mono text-2xl font-semibold text-text tracking-tight">${bal.totalBalance.toFixed(2)}</div>
-    <div class="text-xs text-text-dim mt-1 font-mono">
-      <span class="text-amber">BB: ${bal.bybitBalance.toFixed(2)}</span>
-      <span class="text-text-muted mx-1">·</span>
-      <span class="text-[#f0b90b]">
-        BN: ${binanceEquity.toFixed(2)}
-        {#if binanceUnrealizedPnl !== 0}
-          <span class="{binanceUnrealizedPnl >= 0 ? 'text-green' : 'text-red'} text-[10px]">
-            ({binanceUnrealizedPnl >= 0 ? '+' : ''}{binanceUnrealizedPnl.toFixed(2)})
-          </span>
-        {/if}
-      </span>
-    </div>
+    <div class="font-mono text-2xl font-semibold text-text tracking-tight">${totalEquity.toFixed(2)}</div>
+      <div class="text-xs text-text-dim mt-1 font-mono">
+        <span class="text-amber">BB: ${bal.bybitBalance.toFixed(2)}</span>
+        <span class="text-text-muted mx-1">·</span>
+        <span class="text-[#f0b90b]">BN: ${binanceEquity.toFixed(2)}</span>
+      </div>
   </div>
 </div>
