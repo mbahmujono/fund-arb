@@ -62,9 +62,9 @@ async function fetchInstrumentInfo() {
         }
     }
 
-    if (fundingRes.status === 'fulfilled') {
+    if (fundingRes.status === 'fulfilled' && Array.isArray(fundingRes.value)) {
         for (const f of fundingRes.value) {
-            binanceFundingIntervals[f.symbol] = parseInt(f.fundingIntervalHours || 8);
+            binanceFundingIntervals[f.symbol] = parseInt(f.fundingIntervalHours ?? 8);
         }
     }
 }
@@ -87,10 +87,18 @@ export function roundQty(qty, symbol) {
 
 // ── Funding rates ─────────────────────────────────────────────────────────
 async function fetchFundingRates() {
-    const [bybitRes, binanceRes] = await Promise.allSettled([
+    const [bybitRes, binanceRes, fundingInfoRes] = await Promise.allSettled([
         fetch(`${BYBIT_BASE}/v5/market/tickers?category=linear`).then(r => r.json()),
         fetch(`${BINANCE_BASE}/fapi/v1/premiumIndex`).then(r => r.json()),
+        fetch(`${BINANCE_BASE}/fapi/v1/fundingInfo`).then(r => r.json()),
     ]);
+
+    // Refresh interval cache on every cycle — recovers from startup failures
+    if (fundingInfoRes.status === 'fulfilled' && Array.isArray(fundingInfoRes.value)) {
+        for (const f of fundingInfoRes.value) {
+            binanceFundingIntervals[f.symbol] = parseInt(f.fundingIntervalHours ?? 8);
+        }
+    }
 
     if (bybitRes.status !== 'fulfilled' || binanceRes.status !== 'fulfilled') return [];
 
@@ -111,7 +119,7 @@ async function fetchFundingRates() {
         if (!t.symbol.endsWith('USDT')) continue;
         binanceMap[t.symbol] = {
             rate: parseFloat(t.lastFundingRate) * 100,
-            intervalH: binanceFundingIntervals[t.symbol] || 8,
+            intervalH: binanceFundingIntervals[t.symbol] ?? 8,
         };
     }
 

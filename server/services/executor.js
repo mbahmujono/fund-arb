@@ -195,13 +195,23 @@ export async function smartClose({ keys, pos, closeSettings = DEFAULT_CLOSE_SETT
     if (losingExchange === 'bybit' && pos.bybit) {
         const side = pos.bybit.side === 'LONG' ? 'Sell' : 'Buy';
         const qty = roundQty(pos.bybit.size, pos.symbol);
-        await closeBybitPosition({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol: pos.symbol, side, qty });
-        log(`Bybit market closed: ${side} ${qty}`, 'success');
+        try {
+            await closeBybitPosition({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol: pos.symbol, side, qty });
+            log(`Bybit market closed: ${side} ${qty}`, 'success');
+        } catch (err) {
+            log(`Bybit close FAILED: ${err.message}`, 'error');
+            return { success: false, error: err.message, logs };
+        }
     } else if (losingExchange === 'binance' && pos.binance) {
         const side = pos.binance.side === 'LONG' ? 'SELL' : 'BUY';
         const qty = roundQty(pos.binance.size, pos.symbol);
-        await closeBinancePosition({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol: pos.symbol, side, qty });
-        log(`Binance market closed: ${side} ${qty}`, 'success');
+        try {
+            await closeBinancePosition({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol: pos.symbol, side, qty });
+            log(`Binance market closed: ${side} ${qty}`, 'success');
+        } catch (err) {
+            log(`Binance close FAILED: ${err.message}`, 'error');
+            return { success: false, error: err.message, logs };
+        }
     }
 
     // Limit-close profitable leg
