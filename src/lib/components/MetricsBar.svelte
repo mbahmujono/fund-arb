@@ -13,6 +13,10 @@
 
   let totalDeployed = $derived(pos.reduce((s, p) => s + p.notional, 0));
   let posCount = $derived(pos.filter(p => p.isDeltaNeutral).length);
+  let binanceUnrealizedPnl = $derived(
+    pos.reduce((s, p) => s + (p.binance?.unrealisedPnl || 0), 0)
+  );
+  let binanceEquity = $derived(bal.binanceBalance + binanceUnrealizedPnl);
 </script>
 
 <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
@@ -37,7 +41,14 @@
     <div class="text-xs text-text-dim mt-1 font-mono">
       <span class="text-amber">BB: ${bal.bybitBalance.toFixed(2)}</span>
       <span class="text-text-muted mx-1">·</span>
-      <span class="text-[#f0b90b]">BN: ${bal.binanceBalance.toFixed(2)}</span>
+      <span class="text-[#f0b90b]">
+        BN: ${binanceEquity.toFixed(2)}
+        {#if binanceUnrealizedPnl !== 0}
+          <span class="{binanceUnrealizedPnl >= 0 ? 'text-green' : 'text-red'} text-[10px]">
+            ({binanceUnrealizedPnl >= 0 ? '+' : ''}{binanceUnrealizedPnl.toFixed(2)})
+          </span>
+        {/if}
+      </span>
     </div>
   </div>
 </div>
