@@ -1,7 +1,5 @@
-import { dev } from '$app/environment';
+import { browser } from '$app/environment';
 
-// Dev: Vite proxy → /bybit, /binance, /api
-// Prod (Docker/VPS): Express or Nginx → same paths
-export const BYBIT_BASE = '/bybit';
-export const BINANCE_BASE = '/binance';
-export const API_BASE = dev ? '/api' : '/api';
+export const BYBIT_BASE = browser ? '/bybit' : 'https://api.bybit.com';
+export const BINANCE_BASE = browser ? '/binance' : 'https://fapi.binance.com';
+export const API_BASE = '/api';
