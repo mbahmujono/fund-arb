@@ -1,7 +1,6 @@
 import { get } from 'svelte/store';
-import { apiKeys, feeConfig, positions, balances } from '$lib/store.js';
-import { roundQty, binanceFundingIntervals } from '$lib/services/funding.js';
-import { BYBIT_BASE, BINANCE_BASE } from '$lib/config.js';
+import { apiKeys, positions, balances, fundingData } from '$lib/store.js';
+import { API_BASE } from '$lib/config.js';
 
 /**
  * Monitor configuration
@@ -170,75 +169,56 @@ async function checkPnL(pos, keys) {
 
 /**
  * CHECK 3: Funding Direction
- * Alert if funding rate flips against your position
+ * Alert if funding rate flips against your position (uses SSE store data)
  */
 async function checkFundingDirection(pos, keys) {
     if (!pos.bybit || !pos.binance) return;
 
-    // We need to check if the current funding rate still favors our position
-    // If we're short on the exchange with previously high rate,
-    // and the rate flips negative, we're now paying instead of collecting
-    try {
-        const axios = (await import('axios')).default;
+    const opp = get(fundingData).find(o => o.symbol === pos.symbol);
+    if (!opp) return; // symbol not in current SSE data
 
-        const [bybitTicker, binanceIndex] = await Promise.all([
-            axios.get(`${BYBIT_BASE}/v5/market/tickers`, { params: { category: 'linear', symbol: pos.symbol } }),
-            axios.get(`${BINANCE_BASE}/fapi/v1/premiumIndex`, { params: { symbol: pos.symbol } }),
-        ]);
+    const bybitRate = opp.bybitRate;
+    const binanceRate = opp.binanceRate;
+    const bybitHourly = opp.bybitHourly;
+    const binanceHourly = opp.binanceHourly;
 
-        const bybitRate = parseFloat(bybitTicker.data.result.list[0]?.fundingRate || 0) * 100;
-        const binanceRate = parseFloat(binanceIndex.data[0]?.lastFundingRate || 0) * 100;
+    const bybitSide = pos.bybit.side;
+    const binanceSide = pos.binance.side;
 
-        // Check if our position is now paying on both sides
-        const bybitSide = pos.bybit.side;
-        const binanceSide = pos.binance.side;
+    // Positive rate: longs pay shorts
+    const bybitPaying = (bybitSide === 'LONG' && bybitRate > 0) || (bybitSide === 'SHORT' && bybitRate < 0);
+    const binancePaying = (binanceSide === 'LONG' && binanceRate > 0) || (binanceSide === 'SHORT' && binanceRate < 0);
 
-        // Positive rate: longs pay shorts
-        // If we're LONG and rate is positive → we pay
-        // If we're SHORT and rate is negative → we pay
-        const bybitPaying = (bybitSide === 'LONG' && bybitRate > 0) || (bybitSide === 'SHORT' && bybitRate < 0);
-        const binancePaying = (binanceSide === 'LONG' && binanceRate > 0) || (binanceSide === 'SHORT' && binanceRate < 0);
+    if (bybitPaying && binancePaying) {
+        onLog(`🔴 FUNDING ADVERSE on ${pos.pair}: paying on BOTH exchanges (BB: ${bybitRate.toFixed(4)}% / BN: ${binanceRate.toFixed(4)}%)`, 'error');
+        onAlert({
+            type: 'funding_adverse',
+            symbol: pos.symbol,
+            pair: pos.pair,
+            bybitRate,
+            binanceRate,
+            bybitSide,
+            binanceSide,
+            action: 'review',
+        });
+    }
 
-        if (bybitPaying && binancePaying) {
-            onLog(`🔴 FUNDING ADVERSE on ${pos.pair}: paying on BOTH exchanges (BB: ${bybitRate.toFixed(4)}% / BN: ${binanceRate.toFixed(4)}%)`, 'error');
-            onAlert({
-                type: 'funding_adverse',
-                symbol: pos.symbol,
-                pair: pos.pair,
-                bybitRate,
-                binanceRate,
-                bybitSide,
-                binanceSide,
-                action: 'review',
-            });
-        }
+    // Check if the spread has flipped (we're now on the wrong side)
+    const currentSpread = Math.abs(bybitHourly - binanceHourly);
+    const ourDirection = bybitSide === 'SHORT' ? 'short_bb' : 'long_bb';
+    const optimalDirection = bybitHourly > binanceHourly ? 'short_bb' : 'long_bb';
 
-        // Check if the spread has flipped (we're now on the wrong side)
-        const bybitIntervalH = parseInt(bybitTicker.data.result.list[0]?.fundingIntervalHour) || 8;
-        const binanceIntervalH = binanceFundingIntervals[pos.symbol] || 8;
-        const bybitHourly = bybitRate / bybitIntervalH;
-        const binanceHourly = binanceRate / binanceIntervalH;
-        const currentSpread = Math.abs(bybitHourly - binanceHourly);
-
-        // Determine if our direction is still profitable
-        const ourDirection = bybitSide === 'SHORT' ? 'short_bb' : 'long_bb';
-        const optimalDirection = bybitHourly > binanceHourly ? 'short_bb' : 'long_bb';
-
-        if (ourDirection !== optimalDirection && currentSpread > 0.001) {
-            onLog(`⚠ SPREAD FLIPPED on ${pos.pair}: optimal is now ${optimalDirection === 'short_bb' ? 'Short BB → Long BN' : 'Short BN → Long BB'}`, 'warn');
-            onAlert({
-                type: 'spread_flip',
-                symbol: pos.symbol,
-                pair: pos.pair,
-                currentSpread,
-                ourDirection,
-                optimalDirection,
-                action: 'review',
-            });
-        }
-
-    } catch {
-        // Skip funding check on API failure
+    if (ourDirection !== optimalDirection && currentSpread > 0.001) {
+        onLog(`⚠ SPREAD FLIPPED on ${pos.pair}: optimal is now ${optimalDirection === 'short_bb' ? 'Short BB → Long BN' : 'Short BN → Long BB'}`, 'warn');
+        onAlert({
+            type: 'spread_flip',
+            symbol: pos.symbol,
+            pair: pos.pair,
+            currentSpread,
+            ourDirection,
+            optimalDirection,
+            action: 'review',
+        });
     }
 }
 
@@ -249,37 +229,20 @@ async function autoRebalance(pos, keys, bybitSize, binanceSize) {
     const diff = bybitSize - binanceSize;
     if (Math.abs(diff) < 0.0001) return;
 
-    const rebalanceQty = roundQty(Math.abs(diff), pos.symbol);
-    if (rebalanceQty === 0) return;
-
-    onLog(`Auto-rebalancing ${pos.pair}: closing ${rebalanceQty} excess...`, 'warn');
+    onLog(`Auto-rebalancing ${pos.pair}: closing ${Math.abs(diff).toFixed(6)} excess...`, 'warn');
 
     try {
-        if (diff > 0) {
-            // Bybit has more — close excess on Bybit
-            const { closeBybitPosition } = await import('$lib/services/bybit.js');
-            const closeSide = pos.bybit.side === 'LONG' ? 'Sell' : 'Buy';
-            await closeBybitPosition({
-                apiKey: keys.bybitKey,
-                apiSecret: keys.bybitSecret,
-                symbol: pos.symbol,
-                side: closeSide,
-                qty: rebalanceQty,
-            });
-            onLog(`Rebalanced: closed ${rebalanceQty} on Bybit`, 'success');
-        } else {
-            // Binance has more — close excess on Binance
-            const { closeBinancePosition } = await import('$lib/services/binance.js');
-            const closeSide = pos.binance.side === 'LONG' ? 'SELL' : 'BUY';
-            await closeBinancePosition({
-                apiKey: keys.binanceKey,
-                apiSecret: keys.binanceSecret,
-                symbol: pos.symbol,
-                side: closeSide,
-                qty: rebalanceQty,
-            });
-            onLog(`Rebalanced: closed ${rebalanceQty} on Binance`, 'success');
-        }
+        const exchange = diff > 0 ? 'bybit' : 'binance';
+        const positionSide = diff > 0 ? pos.bybit.side : pos.binance.side;
+
+        const res = await fetch(`${API_BASE}/rebalance`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ exchange, symbol: pos.symbol, positionSide, excessQty: Math.abs(diff) }),
+        });
+        const result = await res.json();
+        if (!result.ok) throw new Error(result.error || 'Rebalance failed');
+        onLog(`Rebalanced: closed ${result.closedQty} on ${exchange}`, 'success');
     } catch (err) {
         onLog(`Rebalance failed: ${err.message}`, 'error');
     }

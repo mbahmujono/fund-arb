@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import apiRouter from './api.js';
+import { startExchangeService } from './services/exchange.js';
 
 const app = express();
 const PORT = 3001;
@@ -17,4 +18,5 @@ app.get('/health', (req, res) => {
 
 app.listen(PORT, () => {
     console.log(`📊 Funding Arb API running on http://localhost:${PORT}`);
+    startExchangeService().catch(err => console.error('Exchange service failed to start:', err));
 });

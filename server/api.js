@@ -1,5 +1,12 @@
 import { Router } from 'express';
 import db from './db.js';
+import {
+    addClient, removeClient, getCurrentState, setApiKeys, clearApiKeys, getApiKeys, runFetchCycle,
+} from './services/exchange.js';
+import { runPreflightChecks } from './services/preflight.js';
+import { executeArbitrage, smartClose } from './services/executor.js';
+import { getBybitBalance, getBybitAllClosedPnl, getBybitFundingIncome, closeBybitPosition } from './services/bybit.js';
+import { getBinanceBalance, getBinanceAllIncome, closeBinancePosition } from './services/binance.js';
 
 const router = Router();
 
@@ -237,6 +244,173 @@ router.post('/sync/positions', (req, res) => {
     res.json({ inserted: positions.length });
 });
 
+// Full sync: fetch exchange history and backfill DB
+router.post('/sync', async (req, res) => {
+    const keys = getApiKeys();
+    if (!keys) return res.status(401).json({ error: 'API keys not set' });
+
+    const logs = [];
+    const log = (msg, type = 'info') => logs.push({ msg, type });
+    const MATCH_WINDOW_MS = 5 * 60 * 1000;
+
+    try {
+        log('Fetching Bybit closed PnL...', 'info');
+        const bybitClosed = await getBybitAllClosedPnl(keys.bybitKey, keys.bybitSecret);
+        log(`Got ${bybitClosed.length} Bybit records`, 'info');
+
+        log('Fetching Binance realized PnL...', 'info');
+        const binanceClosed = await getBinanceAllIncome(keys.binanceKey, keys.binanceSecret, 'REALIZED_PNL');
+        log(`Got ${binanceClosed.length} Binance records`, 'info');
+
+        // Match Bybit → Binance records by symbol + close time
+        const binanceBySymbol = {};
+        for (const b of binanceClosed) (binanceBySymbol[b.symbol] ||= []).push(b);
+
+        const matched = [], unmatched = [];
+        const used = new Set();
+        for (const bybit of bybitClosed) {
+            const closeTime = parseInt(bybit.updatedTime);
+            const candidates = binanceBySymbol[bybit.symbol] || [];
+            let best = null, bestDelta = Infinity;
+            for (const bn of candidates) {
+                const delta = Math.abs(parseInt(bn.time) - closeTime);
+                const key = `${bybit.symbol}_${bn.time}`;
+                if (delta < MATCH_WINDOW_MS && delta < bestDelta && !used.has(key)) { best = bn; bestDelta = delta; }
+            }
+            if (best) { used.add(`${bybit.symbol}_${best.time}`); matched.push({ bybit, binance: best }); }
+            else unmatched.push(bybit);
+        }
+        log(`Matched: ${matched.length} pairs | Unmatched (Bybit-only): ${unmatched.length}`, 'warn');
+
+        // Build position records
+        const positionRecords = matched.map(({ bybit, binance }) => {
+            const qty = parseFloat(bybit.qty);
+            const entryPrice = parseFloat(bybit.avgEntryPrice);
+            const notional = qty * entryPrice;
+            const bybitSide = bybit.side === 'Buy' ? 'LONG' : 'SHORT';
+            const closePnl = parseFloat(bybit.closedPnl) + parseFloat(binance.income);
+            const estFees = notional * (0.00055 + 0.00050) * 2;
+            return {
+                arb_id: `sync_${bybit.symbol}_${bybit.createdTime}`,
+                symbol: bybit.symbol,
+                pair: bybit.symbol.replace('USDT', '/USDT'),
+                bybit_side: bybitSide,
+                binance_side: bybitSide === 'LONG' ? 'SHORT' : 'LONG',
+                bybit_entry_price: entryPrice,
+                binance_entry_price: entryPrice,
+                qty, notional, leverage: 10,
+                opened_at: new Date(parseInt(bybit.createdTime)).toISOString(),
+                closed_at: new Date(parseInt(bybit.updatedTime)).toISOString(),
+                status: 'closed',
+                close_pnl: closePnl, total_funding: 0, total_fees: estFees, net_pnl: closePnl - estFees,
+            };
+        });
+
+        // Insert positions (skip duplicates)
+        log('Inserting positions into DB...', 'info');
+        const insertPos = db.prepare(`
+            INSERT OR IGNORE INTO positions
+            (arb_id, symbol, pair, bybit_side, binance_side, bybit_entry_price,
+             binance_entry_price, qty, notional, leverage, opened_at,
+             closed_at, status, close_pnl, total_funding, total_fees, net_pnl)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        `);
+        let inserted = 0;
+        db.transaction((items) => {
+            for (const p of items) {
+                const r = insertPos.run(p.arb_id, p.symbol, p.pair, p.bybit_side, p.binance_side,
+                    p.bybit_entry_price, p.binance_entry_price, p.qty, p.notional, p.leverage,
+                    p.opened_at, p.closed_at, p.status, p.close_pnl, p.total_funding, p.total_fees, p.net_pnl);
+                if (r.changes > 0) inserted++;
+            }
+        })(positionRecords);
+        log(`Positions: ${inserted} inserted (duplicates skipped)`, 'success');
+
+        // Fetch funding for each matched symbol
+        const symbols = [...new Set(positionRecords.map(p => p.symbol))];
+        const allFunding = [];
+
+        function assignArbId(timeMs, posRecs) {
+            for (const p of posRecs) {
+                const open = new Date(p.opened_at).getTime();
+                const close = new Date(p.closed_at).getTime();
+                if (timeMs >= open && timeMs <= close) return p.arb_id;
+            }
+            return null;
+        }
+
+        for (const symbol of symbols) {
+            log(`Fetching funding: ${symbol}`, 'info');
+            const [bbFund, bnFundAll] = await Promise.all([
+                getBybitFundingIncome(keys.bybitKey, keys.bybitSecret, symbol),
+                getBinanceAllIncome(keys.binanceKey, keys.binanceSecret, 'FUNDING_FEE', 1000),
+            ]);
+            const bnFund = bnFundAll.filter(f => f.symbol === symbol);
+            const symPos = positionRecords.filter(p => p.symbol === symbol);
+
+            for (const f of bbFund) {
+                const t = parseInt(f.time);
+                allFunding.push({ arb_id: assignArbId(t, symPos) || `sync_funding_${symbol}_${t}`, exchange: 'bybit', symbol, side: f.side, funding_rate: f.feeRate, amount: f.amount, interval_h: 8, settled_at: new Date(t).toISOString() });
+            }
+            for (const f of bnFund) {
+                const t = parseInt(f.time);
+                allFunding.push({ arb_id: assignArbId(t, symPos) || `sync_funding_${symbol}_${t}`, exchange: 'binance', symbol, side: symPos[0]?.binance_side || 'SHORT', funding_rate: null, amount: parseFloat(f.income), interval_h: 8, settled_at: new Date(t).toISOString() });
+            }
+        }
+
+        if (allFunding.length > 0) {
+            log(`Inserting ${allFunding.length} funding records...`, 'info');
+            const stmtF = db.prepare(`
+                INSERT INTO funding_history (arb_id, exchange, symbol, side, funding_rate, amount, interval_h, settled_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(exchange, symbol, settled_at) DO UPDATE SET
+                  amount = excluded.amount, funding_rate = excluded.funding_rate
+            `);
+            db.transaction((items) => { for (const r of items) stmtF.run(r.arb_id, r.exchange, r.symbol, r.side, r.funding_rate, r.amount, r.interval_h, r.settled_at); })(allFunding);
+        }
+
+        // Update position funding totals
+        log('Updating position funding totals...', 'info');
+        for (const pos of positionRecords) {
+            const fundRows = db.prepare('SELECT amount FROM funding_history WHERE arb_id = ?').all(pos.arb_id);
+            const totalFunding = fundRows.reduce((s, f) => s + (f.amount || 0), 0);
+            db.prepare('UPDATE positions SET total_funding = ?, net_pnl = ? WHERE arb_id = ?')
+                .run(totalFunding, pos.close_pnl + totalFunding - pos.total_fees, pos.arb_id);
+        }
+
+        log(`Sync complete: ${positionRecords.length} positions, ${allFunding.length} funding records`, 'success');
+        res.json({ positions: positionRecords.length, funding: allFunding.length, unmatched: unmatched.length, logs });
+    } catch (err) {
+        log(`Sync error: ${err.message}`, 'error');
+        res.json({ positions: 0, funding: 0, unmatched: 0, logs });
+    }
+});
+
+// Partial close one leg (rebalance delta drift)
+router.post('/rebalance', async (req, res) => {
+    const keys = getApiKeys();
+    if (!keys) return res.status(401).json({ error: 'API keys not set' });
+
+    const { exchange, symbol, positionSide, excessQty } = req.body;
+
+    try {
+        const { roundQty } = await import('./services/exchange.js');
+        const qty = roundQty(excessQty, symbol);
+        if (!qty || qty <= 0) return res.json({ ok: true, closedQty: 0, msg: 'qty below minimum' });
+
+        if (exchange === 'bybit') {
+            const side = positionSide === 'LONG' ? 'Sell' : 'Buy';
+            await closeBybitPosition({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, side, qty });
+        } else {
+            const side = positionSide === 'LONG' ? 'SELL' : 'BUY';
+            await closeBinancePosition({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, side, qty });
+        }
+        res.json({ ok: true, closedQty: qty });
+    } catch (err) {
+        res.status(500).json({ ok: false, error: err.message });
+    }
+});
+
 // ============ ANALYTICS ============
 
 // Daily PnL breakdown
@@ -344,14 +518,108 @@ router.get('/keys', (req, res) => {
 
 router.post('/keys', (req, res) => {
     const { bybitKey, bybitSecret, binanceKey, binanceSecret } = req.body;
+    if (!bybitKey || !bybitSecret || !binanceKey || !binanceSecret) {
+        return res.status(400).json({ error: 'All keys required' });
+    }
     const stmt = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
     db.transaction(() => {
-        stmt.run('bybit_key',      bybitKey      ?? '');
-        stmt.run('bybit_secret',   bybitSecret   ?? '');
-        stmt.run('binance_key',    binanceKey    ?? '');
-        stmt.run('binance_secret', binanceSecret ?? '');
+        stmt.run('bybit_key',      bybitKey);
+        stmt.run('bybit_secret',   bybitSecret);
+        stmt.run('binance_key',    binanceKey);
+        stmt.run('binance_secret', binanceSecret);
     })();
+    setApiKeys({ bybitKey, bybitSecret, binanceKey, binanceSecret });
     res.json({ ok: true });
+});
+
+router.delete('/keys', (req, res) => {
+    clearApiKeys();
+    res.json({ ok: true });
+});
+
+// ============ SSE STREAM ============
+
+router.get('/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.flushHeaders();
+
+    // Send current state immediately
+    const state = getCurrentState();
+    if (state.lastUpdated) {
+        res.write(`data: ${JSON.stringify(state)}\n\n`);
+    }
+
+    addClient(res);
+    req.on('close', () => removeClient(res));
+});
+
+// ============ REFRESH (trigger immediate fetch cycle) ============
+
+router.post('/refresh', async (req, res) => {
+    runFetchCycle().catch(err => console.error('Manual refresh error:', err.message));
+    res.json({ ok: true });
+});
+
+// ============ EXECUTE ============
+
+router.post('/execute/test', async (req, res) => {
+    const { bybitKey, bybitSecret, binanceKey, binanceSecret } = req.body;
+    const [bybitRes, binanceRes] = await Promise.allSettled([
+        getBybitBalance(bybitKey, bybitSecret),
+        getBinanceBalance(binanceKey, binanceSecret),
+    ]);
+    res.json({
+        bybitOk: bybitRes.status === 'fulfilled',
+        binanceOk: binanceRes.status === 'fulfilled',
+        bybitError: bybitRes.status === 'rejected' ? bybitRes.reason?.message : null,
+        binanceError: binanceRes.status === 'rejected' ? binanceRes.reason?.message : null,
+    });
+});
+
+router.post('/execute/preflight', async (req, res) => {
+    try {
+        const result = await runPreflightChecks(req.body);
+        res.json(result);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.post('/execute/open', async (req, res) => {
+    const keys = getApiKeys();
+    if (!keys) return res.status(401).json({ error: 'API keys not set' });
+
+    const { symbol, pair, price, bybitSide, binanceSide, size, leverage, feeConfig } = req.body;
+
+    try {
+        const { roundQty, getQtyPrecision } = await import('./services/exchange.js');
+        const rawQty = size / price;
+        const qty = roundQty(rawQty, symbol);
+
+        const result = await executeArbitrage({
+            keys, symbol, pair, price, bybitSide, binanceSide, qty, leverage, size, feeConfig,
+        });
+        res.json(result);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.post('/execute/close', async (req, res) => {
+    const keys = getApiKeys();
+    if (!keys) return res.status(401).json({ error: 'API keys not set' });
+
+    const { pos, closeSettings, feeConfig } = req.body;
+
+    try {
+        const result = await smartClose({ keys, pos, closeSettings, feeConfig });
+        res.json(result);
+    } catch (err) {
+        res.status(500).json({ error: err.message, logs: [{ time: '--', msg: err.message, type: 'error' }] });
+    }
 });
 
 export default router;

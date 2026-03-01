@@ -10,8 +10,24 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  # ── Job 0: Run tests ─────────────────────────────────────────────────────────
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun test tests/
+        env:
+          DB_PATH: ':memory:'
+          NODE_ENV: test
+
   # ── Job 1: Build & push Docker image ────────────────────────────────────────
   build:
+    needs: test
     name: Build & Push Image
     runs-on: ubuntu-latest
     permissions:
