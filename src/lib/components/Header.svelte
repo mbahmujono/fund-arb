@@ -1,7 +1,9 @@
 <script>
   import { onMount } from 'svelte';
+  import { sseConnected, sseError } from '$lib/store.js';
 
-  let { lastUpdate = '--:--:--' } = $props();
+  let connected = $derived($sseConnected);
+
   let hourCountdown = $state('--:--');
   let settlementCountdown = $state('--:--:--');
 
@@ -16,10 +18,9 @@
     const hs = Math.floor((hourDiff % 60000) / 1000);
     hourCountdown = `${hm.toString().padStart(2, '0')}:${hs.toString().padStart(2, '0')}`;
 
-    // Next 4h settlement (00:00, 04:00, 08:00, 12:00, 16:00, 20:00 UTC)
+    // Next 4h settlement
     const utcH = now.getUTCHours();
     const nextSettlement = Math.ceil((utcH + 1) / 4) * 4;
-
     const nextSettle = new Date(now);
     if (nextSettlement >= 24) {
       nextSettle.setUTCDate(nextSettle.getUTCDate() + 1);
@@ -27,7 +28,6 @@
     } else {
       nextSettle.setUTCHours(nextSettlement, 0, 0, 0);
     }
-
     const settleDiff = nextSettle - now;
     const sh = Math.floor(settleDiff / 3600000);
     const sm = Math.floor((settleDiff % 3600000) / 60000);
@@ -67,10 +67,10 @@
       <span class="text-green font-semibold">{settlementCountdown}</span>
     </div>
 
-    <!-- Connection status -->
-    <div class="flex items-center gap-2 bg-surface border border-border rounded-lg px-3 py-2 text-xs font-mono text-text-dim">
-      <div class="w-2 h-2 rounded-full bg-green shadow-[0_0_8px_var(--color-green)] animate-pulse"></div>
-      <span>{lastUpdate}</span>
+    <!-- SSE connection status -->
+    <div class="flex items-center gap-2 bg-surface border border-border rounded-lg px-3 py-2 text-xs font-mono {connected ? 'text-green' : 'text-red'}">
+      <div class="w-2 h-2 rounded-full {connected ? 'bg-green shadow-[0_0_8px_var(--color-green)] animate-pulse' : 'bg-red'}"></div>
+      <span>{connected ? 'Live' : 'Offline'}</span>
     </div>
   </div>
 </header>

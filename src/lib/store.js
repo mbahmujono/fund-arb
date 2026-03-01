@@ -1,5 +1,8 @@
 import { writable, derived } from 'svelte/store';
 
+export const sseConnected = writable(false);
+export const sseError = writable(null);
+
 // Funding rate data from both exchanges
 export const fundingData = writable([]);
 

@@ -1,7 +1,7 @@
 <script>
-  import { selectedPair, direction, tradeInputs, apiKeys, positionOpenTimes, feeConfig, addLog } from '$lib/store.js';
-  import PreflightPanel from '$lib/components/PreflightPanel.svelte';
+  import { selectedPair, direction, tradeInputs, apiKeys, feeConfig, addLog } from '$lib/store.js';
   import { API_BASE } from '$lib/config.js';
+  import PreflightPanel from '$lib/components/PreflightPanel.svelte';
 
   let { onConnectKeys } = $props();
 
@@ -20,10 +20,8 @@
     keys.bybitKey && keys.bybitSecret && keys.binanceKey && keys.binanceSecret
   );
 
-  // The effective size for calculations
   let execSize = $derived(adjustedSize || inputs.size);
 
-  // Reset preflight when pair changes
   $effect(() => {
     if (pair) {
       preflightChecks = [];
@@ -33,10 +31,7 @@
     }
   });
 
-  function setDirection(d) {
-    direction.set(d);
-  }
-
+  function setDirection(d) { direction.set(d); }
   function updateInput(field, value) {
     tradeInputs.update(i => ({ ...i, [field]: parseFloat(value) || 0 }));
   }
@@ -61,9 +56,7 @@
     : `🔍 Re-check ${pair.pair}`
   );
 
-  let btnDisabled = $derived(
-    executing || checking || (!keysSet ? false : !pair)
-  );
+  let btnDisabled = $derived(executing || checking || (!keysSet ? false : !pair));
 
   let btnClass = $derived(
     !keysSet ? 'bg-amber text-bg'
@@ -80,25 +73,28 @@
     checking = true;
     preflightVisible = true;
     preflightChecks = [];
-
     addLog(`Running preflight checks for ${pair.pair}...`, 'info');
 
     try {
-      const { runPreflightChecks } = await import('$lib/services/preflight.js');
-
-      const result = await runPreflightChecks({
-        symbol: pair.symbol,
-        pair: pair.pair,
-        price: pair.price,
-        bybitHourly: pair.bybitHourly,
-        binanceHourly: pair.binanceHourly,
-        hourlySpread: pair.hourlySpread,
-        bybitSide,
-        binanceSide,
-        size: inputs.size,
-        leverage: inputs.leverage,
+      const res = await fetch(`${API_BASE}/execute/preflight`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: pair.symbol,
+          pair: pair.pair,
+          price: pair.price,
+          bybitHourly: pair.bybitHourly,
+          binanceHourly: pair.binanceHourly,
+          hourlySpread: pair.hourlySpread,
+          bybitSide,
+          binanceSide,
+          size: inputs.size,
+          leverage: inputs.leverage,
+          feeConfig: feeRates,
+        }),
       });
 
+      const result = await res.json();
       preflightChecks = result.checks;
       preflightPassed = result.pass;
       adjustedSize = result.adjustedSize;
@@ -121,70 +117,55 @@
   }
 
   function handleClick() {
-    if (!keysSet) {
-      onConnectKeys();
-      return;
-    }
+    if (!keysSet) { onConnectKeys(); return; }
     if (!pair || executing || checking) return;
-
-    if (!preflightPassed || preflightChecks.length === 0) {
-      runChecks();
-      return;
-    }
-
+    if (!preflightPassed || preflightChecks.length === 0) { runChecks(); return; }
     execute();
   }
 
   async function execute() {
     executing = true;
-
     addLog(`═══════════════════════════════════`, 'info');
     addLog(`EXECUTING ${pair.pair} — $${execSize} × ${inputs.leverage}x`, 'warn');
     addLog(`═══════════════════════════════════`, 'info');
 
-    const { roundQty, getQtyPrecision } = await import('$lib/services/funding.js');
-    const rawQty = execSize / pair.price;
-    const qty = roundQty(rawQty, pair.symbol);
-    const precision = getQtyPrecision(pair.symbol);
-
-    addLog(`Qty: ${qty} (step: ${precision.step}, min: ${precision.min})`, 'info');
-
     try {
-      const { executeArbitrage } = await import('$lib/services/executor.js');
-
-      const result = await executeArbitrage({
-        symbol: pair.symbol,
-        pair: pair.pair,
-        price: pair.price,
-        bybitSide,
-        binanceSide,
-        qty,
-        leverage: inputs.leverage,
-        size: execSize,
-        onLog: addLog,
+      const res = await fetch(`${API_BASE}/execute/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: pair.symbol,
+          pair: pair.pair,
+          price: pair.price,
+          bybitSide,
+          binanceSide,
+          size: execSize,
+          leverage: inputs.leverage,
+          feeConfig: feeRates,
+        }),
       });
+
+      const result = await res.json();
+
+      // Replay server logs
+      for (const entry of result.logs || []) {
+        addLog(entry.msg, entry.type);
+      }
 
       if (result.success) {
         addLog(`═══════════════════════════════════`, 'success');
         addLog(`✓ POSITION ACTIVE — ${pair.pair}`, 'success');
-        if (result.hedged) {
-          addLog(`  ⚠ Hedged ${result.hedgeQty} due to fill mismatch`, 'warn');
-        }
-        addLog(`  Bybit: ${result.bybitFilled} @ $${result.bybitAvgPrice}`, 'info');
-        addLog(`  Binance: ${result.binanceFilled} @ $${result.binanceAvgPrice}`, 'info');
-        addLog(`  Fees: BB $${result.bybitFee.toFixed(4)} + BN $${result.binanceFee.toFixed(4)}`, 'info');
+        if (result.hedged) addLog(`  Hedged ${result.hedgeQty} due to fill mismatch`, 'warn');
         addLog(`═══════════════════════════════════`, 'success');
+        // Trigger refresh so SSE picks up new position
+        fetch(`${API_BASE}/refresh`, { method: 'POST' }).catch(() => {});
       } else {
-        addLog(`═══════════════════════════════════`, 'error');
-        addLog(`EXECUTION FAILED — check logs above`, 'error');
-        addLog(`═══════════════════════════════════`, 'error');
+        addLog(`EXECUTION FAILED: ${result.error || 'check logs above'}`, 'error');
       }
-
     } catch (err) {
       addLog(`FATAL ERROR: ${err.message}`, 'error');
     } finally {
       executing = false;
-      // Reset preflight so user has to re-check
       preflightChecks = [];
       preflightVisible = false;
       preflightPassed = false;
@@ -306,7 +287,7 @@
           <span class="text-text-dim">Break-even</span>
           <span class="font-mono font-medium text-amber">
             {#if profit > 0}
-              {Math.ceil((totalFees * 2) / (execSize * spread / 100))}
+              {Math.ceil((totalFees * 2) / (execSize * spread / 100))}h
             {:else}
               —
             {/if}

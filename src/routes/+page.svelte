@@ -8,32 +8,18 @@
   import ApiKeyModal from '$lib/components/ApiKeyModal.svelte';
   import PositionsPanel from '$lib/components/PositionsPanel.svelte';
   import MonitorPanel from '$lib/components/MonitorPanel.svelte';
-  import { fundingData, addLog } from '$lib/store.js';
-  import { fetchFundingRates, fetchInstrumentInfo } from '$lib/services/funding.js';
+  import { connectSSE, disconnectSSE } from '$lib/services/sse.js';
 
   let showKeyModal = $state(false);
-  let lastUpdate = $state('--:--:--');
 
-  async function loadRates() {
-    const data = await fetchFundingRates();
-    fundingData.set(data);
-    lastUpdate = new Date().toTimeString().slice(0, 8);
-    addLog(`Loaded ${data.length} pairs`, 'success');
-  }
-
-  onMount(async () => {
-    addLog('Loading instrument precision data...', 'info');
-    await fetchInstrumentInfo();
-    addLog('Instrument data loaded ✓', 'success');
-
-    await loadRates();
-    const interval = setInterval(loadRates, 30000);
-    return () => clearInterval(interval);
+  onMount(() => {
+    connectSSE();
+    return () => disconnectSSE();
   });
 </script>
 
 <div class="max-w-[1400px] mx-auto p-4 md:p-6 relative z-10">
-  <Header {lastUpdate} />
+  <Header />
   <MetricsBar />
 
   <div class="mb-4">
