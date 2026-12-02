@@ -2,7 +2,19 @@ import { test, expect, describe, beforeEach } from 'bun:test';
 import { makeFetchMock, bybitIpError, binanceIpError, bybitOk, timeSyncRoutes } from '../../helpers/mocks.js';
 import { testKeys } from '../../helpers/setup.js';
 
-import { smartClose, executeArbitrage } from '../../../server/services/executor.js';
+import { smartClose, executeArbitrage, timing } from '../../../server/services/executor.js';
+import { instrumentInfo } from '../../../server/services/exchange.js';
+
+// Make retries and fill polling instant in tests.
+Object.assign(timing, { verifyAttempts: 2, verifyDelayMs: 0, closeAttempts: 3, closeRetryDelayMs: 0 });
+
+// Both exchanges list BTCUSDT as a tradable perpetual.
+instrumentInfo['BTCUSDT'] = {
+    bybitQtyStep: 0.001, bybitMinQty: 0.001, bybitMaxMktQty: 100, bybitMinNotional: 5, bybitTickSize: 0.1,
+    bybitStatus: 'Trading', bybitContractType: 'LinearPerpetual',
+    binanceQtyStep: 0.001, binanceMinQty: 0.001, binanceMaxMktQty: 120, binanceMinNotional: 5, binanceTickSize: 0.1,
+    binanceStatus: 'TRADING', binanceContractType: 'PERPETUAL',
+};
 
 // ── Shared position objects ────────────────────────────────────────────────
 

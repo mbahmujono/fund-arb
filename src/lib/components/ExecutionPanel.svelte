@@ -22,8 +22,10 @@
 
   let execSize = $derived(adjustedSize || inputs.size);
 
+  // Reset preflight only when the selected COIN changes, not on every 10s rate refresh.
+  let pairSymbol = $derived(pair?.symbol ?? null);
   $effect(() => {
-    if (pair) {
+    if (pairSymbol) {
       preflightChecks = [];
       preflightVisible = false;
       preflightPassed = false;
@@ -36,15 +38,21 @@
     tradeInputs.update(i => ({ ...i, [field]: parseFloat(value) || 0 }));
   }
 
-  let spread = $derived(pair ? pair.hourlySpread : 0);
   let bybitSide = $derived(dir === 'long' ? 'LONG' : 'SHORT');
   let binanceSide = $derived(dir === 'long' ? 'SHORT' : 'LONG');
+  // Signed: what THIS direction earns per hour (negative = you pay).
+  let spread = $derived(!pair ? 0
+    : bybitSide === 'SHORT' ? pair.bybitHourly - pair.binanceHourly
+    : pair.binanceHourly - pair.bybitHourly);
 
   let feeRates = $derived($feeConfig);
   let bybitFee = $derived(inputs.size * feeRates.bybitTaker);
   let binanceFee = $derived(inputs.size * feeRates.binanceTaker);
-  let totalFees = $derived(bybitFee + binanceFee);
-  let profit = $derived((inputs.size * spread / 100) - totalFees);
+  let totalFees = $derived(bybitFee + binanceFee);          // entry only
+  let roundTripFees = $derived(totalFees * 2);              // entry + exit, both exchanges
+  let fundingPerHour = $derived(inputs.size * spread / 100);
+  let profit = $derived(fundingPerHour);                    // funding per hour, before fees
+  let profit24h = $derived(fundingPerHour * 24 - roundTripFees);
 
   let btnLabel = $derived(
     !keysSet ? '🔑 Connect API Keys'
@@ -203,7 +211,7 @@
       </div>
       <div class="flex justify-between text-xs font-mono border-t border-border pt-1 mt-1">
         <span class="text-text-muted">Hourly spread</span>
-        <span class="text-green font-medium">{spread.toFixed(4)}%</span>
+        <span class="{spread > 0 ? 'text-green' : 'text-red'} font-medium">{spread.toFixed(4)}%</span>
       </div>
     </div>
   {/if}
@@ -257,15 +265,15 @@
         </div>
         <div class="flex justify-between items-center text-xs border-t border-border pt-2">
           <span class="text-text-dim">Hourly Spread</span>
-          <span class="font-mono font-medium text-green">{spread.toFixed(4)}%</span>
+          <span class="font-mono font-medium {spread > 0 ? 'text-green' : 'text-red'}">{spread.toFixed(4)}%</span>
         </div>
         <div class="flex justify-between items-center text-xs">
-          <span class="text-text-dim">Est. Profit / hr</span>
+          <span class="text-text-dim">Funding / hr</span>
           <span class="font-mono font-medium {profit > 0 ? 'text-green' : 'text-red'}">${profit.toFixed(2)}</span>
         </div>
         <div class="flex justify-between items-center text-xs">
-          <span class="text-text-dim">Est. Profit / 24h</span>
-          <span class="font-mono font-medium {profit > 0 ? 'text-green' : 'text-red'}">${(profit * 24).toFixed(2)}</span>
+          <span class="text-text-dim">Net after 24h (all fees)</span>
+          <span class="font-mono font-medium {profit24h > 0 ? 'text-green' : 'text-red'}">${profit24h.toFixed(2)}</span>
         </div>
         <div class="flex justify-between items-center text-xs border-t border-border pt-2">
           <span class="text-text-dim">Bybit Fee (0.055%)</span>
@@ -281,13 +289,13 @@
         </div>
         <div class="flex justify-between items-center text-xs">
           <span class="text-text-dim">Exit Fees (est.)</span>
-          <span class="font-mono font-medium text-text-muted">~${totalFees.toFixed(4)}</span>
+          <span class="font-mono font-medium text-red">-${totalFees.toFixed(4)}</span>
         </div>
         <div class="flex justify-between items-center text-xs border-t border-border pt-2">
           <span class="text-text-dim">Break-even</span>
           <span class="font-mono font-medium text-amber">
             {#if profit > 0}
-              {Math.ceil((totalFees * 2) / (execSize * spread / 100))}h
+              {Math.ceil(roundTripFees / profit)}h
             {:else}
               —
             {/if}

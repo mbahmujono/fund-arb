@@ -94,18 +94,30 @@ binanceHourly = binanceRate / binanceIntervalH
 hourlySpread = Math.abs(bybitHourly - binanceHourly)
 ```
 
-### Quantity Precision
+### Quantity & Price Precision
 - Use `Math.max(bybitStep, binanceStep)` for step size
 - Always `Math.floor` (never round up)
+- Prices: `roundPrice(price, symbol, exchange, mode)` — each exchange has its own tick size; never `toFixed(4)`
+- Symbols not `Trading`/`TRADING` on both sides are dropped from opportunities (instrument info refreshes hourly)
 
 ---
 
 ## Execution Flow
 
-1. **Preflight (5 checks):** spread vs fees, APR ≥ 15%, liquidity depth, delta bound, balance check
-2. **Fire:** `Promise.allSettled([bybitOrder, binanceOrder])` — parallel
-3. **Verify:** Check fill qty/price, auto-hedge mismatch, emergency close if one leg fails
-4. **Record:** UUID `arb_id` linking both legs → SQLite
+1. **Preflight (7 checks):** direction, tradable on both exchanges (status, qty step, min/max qty, min notional), spread vs full round-trip cost, APR, liquidity depth (≤30% of 50-level book), delta bound, balance
+2. **Validate:** `validateOrder()` again right before sending — an order one exchange would reject is never sent
+3. **Fire:** `Promise.allSettled([bybitOrder, binanceOrder])` — parallel
+4. **Verify:** poll until both orders reach a final status. Auto-hedge a mismatch only when both fills are confirmed. If one leg failed, emergency-close the filled qty of the other with retries
+5. **Record:** UUID `arb_id` linking both legs → SQLite
+
+### Entry cost rule (`server/services/preflight.js` → `DEFAULT_ENTRY_CONFIG`)
+Open only when `edge %/h × expectedHoldHours ≥ minEdgeMultiple × round-trip cost`, where round-trip cost = 4 taker fees + 2× entry slippage + cross-exchange price gap (when against you). Defaults: `expectedHoldHours: 24`, `minEdgeMultiple: 1.5`. Override per request with `entryConfig`.
+
+### Exit monitor (`server/services/exitMonitor.js`)
+Runs on the server after every fetch cycle (10s). Closes a hedged position with `smartClose` when it pays more than `flipBufferPctPerHour` for `confirmMinutes`; retries failed closes; finishes half-closed positions. Optional take-profit / stop-loss. Config is stored in `settings.exit_config`:
+- `GET/PUT /api/exit/config`, `GET /api/exit/status` (also pushed over SSE as `exitMonitor`)
+- Defaults: `enabled: true`, `flipBufferPctPerHour: 0.002`, `confirmMinutes: 15`, `scope: 'all_hedged'`, `maxCloseAttempts: 5`, `retryMinutes: 1`
+- The browser monitor (`src/lib/services/monitor.js`) only shows alerts; closing is the server's job
 
 ### Smart Close Logic
 - Losing leg → **Market close** (fast exit)
@@ -174,4 +186,4 @@ export const API_BASE = '/api';
 |-------|-------|
 | Vercel + Fixie proxy | Unresolved — use Docker instead |
 | Snapshot recording | Only records when positions panel is active |
-| No retry on partial fill | Emergency close fires but no retry logic |
+| Entry is taker on both legs | Maker entry would cut fees but risks legging; not implemented |

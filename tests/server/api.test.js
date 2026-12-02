@@ -214,7 +214,7 @@ describe('POST /api/execute/preflight', () => {
         const body = await res.json();
         expect(typeof body.pass).toBe('boolean');
         expect(Array.isArray(body.checks)).toBe(true);
-        expect(body.checks.length).toBe(5);
+        expect(body.checks.length).toBe(7);
         for (const check of body.checks) {
             expect(typeof check.name).toBe('string');
             expect(typeof check.pass).toBe('boolean');
