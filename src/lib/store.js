@@ -6,8 +6,9 @@ export const sseError = writable(null);
 // Funding rate data from both exchanges
 export const fundingData = writable([]);
 
-// Selected pair index
-export const selectedIndex = writable(null);
+// Selected pair, by SYMBOL. An index points at a different coin after the list
+// re-sorts (every SSE tick) or when a table filter is on.
+export const selectedSymbol = writable(null);
 
 // Trade direction on Bybit side
 export const direction = writable('short');
@@ -49,8 +50,8 @@ export const opportunities = derived(fundingData, ($data) => {
 
 // Derived: selected opportunity
 export const selectedPair = derived(
-    [opportunities, selectedIndex],
-    ([$opps, $idx]) => ($idx !== null ? $opps[$idx] : null)
+    [opportunities, selectedSymbol],
+    ([$opps, $sym]) => ($sym !== null ? $opps.find(o => o.symbol === $sym) || null : null)
 );
 
 // Helper to add log entry

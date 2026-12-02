@@ -7,6 +7,7 @@ import { runPreflightChecks } from './services/preflight.js';
 import { executeArbitrage, smartClose } from './services/executor.js';
 import { getBybitBalance, getBybitAllClosedPnl, getBybitFundingIncome, closeBybitPosition } from './services/bybit.js';
 import { getBinanceBalance, getBinanceAllIncome, closeBinancePosition } from './services/binance.js';
+import { getExitConfig, setExitConfig, getExitStatus } from './services/exitMonitor.js';
 
 const router = Router();
 
@@ -620,6 +621,20 @@ router.post('/execute/close', async (req, res) => {
     } catch (err) {
         res.status(500).json({ error: err.message, logs: [{ time: '--', msg: err.message, type: 'error' }] });
     }
+});
+
+// ============ EXIT MONITOR (auto-close on funding flip) ============
+
+router.get('/exit/config', (req, res) => {
+    res.json(getExitConfig());
+});
+
+router.put('/exit/config', (req, res) => {
+    res.json(setExitConfig(req.body || {}));
+});
+
+router.get('/exit/status', (req, res) => {
+    res.json(getExitStatus());
 });
 
 export default router;

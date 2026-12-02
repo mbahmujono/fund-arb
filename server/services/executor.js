@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { placeBybitOrder, closeBybitPosition, placeBybitLimitOrder, cancelBybitOrder, getBybitOrderStatus } from './bybit.js';
 import { placeBinanceOrder, closeBinancePosition, placeBinanceLimitOrder, cancelBinanceOrder, getBinanceOrderStatus } from './binance.js';
-import { roundQty } from './exchange.js';
+import { roundQty, roundPrice, validateOrder } from './exchange.js';
 import db from '../db.js';
 
 const DEFAULT_FEES = {
@@ -16,6 +16,69 @@ const DEFAULT_CLOSE_SETTINGS = {
     limitOffset: 0.01,
 };
 
+/** Retry/poll timing. Exported so tests can make it instant. */
+export const timing = {
+    verifyAttempts: 5,      // polls for a terminal fill status after a market order
+    verifyDelayMs: 400,
+    closeAttempts: 3,       // tries for an emergency / fallback close
+    closeRetryDelayMs: 1000,
+};
+
+const sleep = (ms) => (ms > 0 ? new Promise(r => setTimeout(r, ms)) : Promise.resolve());
+
+const BYBIT_DONE = new Set(['Filled', 'Cancelled', 'PartiallyFilledCanceled', 'Rejected', 'Deactivated']);
+const BINANCE_DONE = new Set(['FILLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'EXPIRED_IN_MATCH']);
+
+/**
+ * Poll an order until the exchange reports a final status.
+ * Returns { known, filled, avgPrice, fee } — known=false means we could not confirm the fill.
+ */
+async function waitForFill(exchange, keys, symbol, orderId) {
+    let last = null;
+    for (let i = 0; i < timing.verifyAttempts; i++) {
+        try {
+            if (exchange === 'bybit') {
+                const s = await getBybitOrderStatus({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, orderId });
+                if (s) {
+                    last = { filled: parseFloat(s.cumExecQty || 0), avgPrice: parseFloat(s.avgPrice || 0), fee: parseFloat(s.cumExecFee || 0) };
+                    if (BYBIT_DONE.has(s.orderStatus)) return { known: true, ...last };
+                }
+            } else {
+                const s = await getBinanceOrderStatus({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, orderId });
+                if (s) {
+                    last = { filled: parseFloat(s.executedQty || 0), avgPrice: parseFloat(s.avgPrice || 0), fee: null };
+                    if (BINANCE_DONE.has(s.status)) return { known: true, ...last };
+                }
+            }
+        } catch { /* try again */ }
+        await sleep(timing.verifyDelayMs);
+    }
+    return { known: false, ...(last || { filled: 0, avgPrice: 0, fee: 0 }) };
+}
+
+/**
+ * Market-close (reduce-only) with retries. Returns { ok, error }.
+ * side is the CLOSING side in the exchange's own casing (Bybit 'Buy'/'Sell', Binance 'BUY'/'SELL').
+ */
+async function closeWithRetry(exchange, keys, symbol, side, qty, log) {
+    let lastErr = null;
+    for (let attempt = 1; attempt <= timing.closeAttempts; attempt++) {
+        try {
+            if (exchange === 'bybit') {
+                await closeBybitPosition({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, side, qty });
+            } else {
+                await closeBinancePosition({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, side, qty });
+            }
+            return { ok: true };
+        } catch (err) {
+            lastErr = err;
+            log(`${exchange === 'bybit' ? 'Bybit' : 'Binance'} close attempt ${attempt}/${timing.closeAttempts} failed: ${err.message}`, 'warn');
+            if (attempt < timing.closeAttempts) await sleep(timing.closeRetryDelayMs * attempt);
+        }
+    }
+    return { ok: false, error: lastErr?.message || 'unknown error' };
+}
+
 /**
  * Execute a delta-neutral arbitrage trade.
  * Returns { success, logs, bybitFilled, binanceFilled, bybitAvgPrice, binanceAvgPrice, bybitFee, binanceFee, hedged, hedgeQty, arbId }
@@ -26,6 +89,7 @@ export async function executeArbitrage({ keys, symbol, pair, price, bybitSide, b
         const time = new Date().toTimeString().slice(0, 8);
         logs.push({ time, msg, type });
     };
+    const fees = { ...DEFAULT_FEES, ...feeConfig };
 
     const result = {
         success: false,
@@ -40,7 +104,14 @@ export async function executeArbitrage({ keys, symbol, pair, price, bybitSide, b
     const bybitOrderSide = bybitSide === 'LONG' ? 'Buy' : 'Sell';
     const binanceOrderSide = binanceSide === 'LONG' ? 'BUY' : 'SELL';
 
-    log('Phase A: Preparing orders...', 'info');
+    log('Phase A: Checking the order against both exchanges\' rules...', 'info');
+    const check = validateOrder(symbol, qty, price);
+    if (!check.ok) {
+        for (const p of check.problems) log(`Rejected before sending: ${p}`, 'error');
+        log('No orders sent — nothing to unwind', 'info');
+        return { ...result, error: check.problems.join('; '), logs };
+    }
+
     log(`Phase B: Firing both legs — Bybit ${bybitOrderSide} ${qty} / Binance ${binanceOrderSide} ${qty}`, 'info');
 
     const startTime = Date.now();
@@ -57,71 +128,68 @@ export async function executeArbitrage({ keys, symbol, pair, price, bybitSide, b
 
     if (bybitOk) {
         result.bybitOrderId = bybitResult.value.orderId;
-        log(`Bybit filled: orderId ${result.bybitOrderId}`, 'success');
+        log(`Bybit accepted: orderId ${result.bybitOrderId}`, 'success');
     } else {
         log(`Bybit FAILED: ${bybitResult.reason?.message || 'Unknown'}`, 'error');
     }
 
     if (binanceOk) {
         result.binanceOrderId = binanceResult.value.orderId;
-        log(`Binance filled: orderId ${result.binanceOrderId}`, 'success');
+        log(`Binance accepted: orderId ${result.binanceOrderId}`, 'success');
     } else {
         log(`Binance FAILED: ${binanceResult.reason?.message || 'Unknown'}`, 'error');
     }
 
     if (bybitOk && binanceOk) {
-        try {
-            const [bbFill, bnFill] = await Promise.allSettled([
-                getBybitOrderStatus({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, orderId: result.bybitOrderId }),
-                getBinanceOrderStatus({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, orderId: result.binanceOrderId }),
-            ]);
+        const [bb, bn] = await Promise.all([
+            waitForFill('bybit', keys, symbol, result.bybitOrderId),
+            waitForFill('binance', keys, symbol, result.binanceOrderId),
+        ]);
 
-            if (bbFill.status === 'fulfilled') {
-                result.bybitFilled = parseFloat(bbFill.value.cumExecQty || 0);
-                result.bybitAvgPrice = parseFloat(bbFill.value.avgPrice || 0);
-                result.bybitFee = parseFloat(bbFill.value.cumExecFee || 0);
-            }
-            if (bnFill.status === 'fulfilled') {
-                result.binanceFilled = parseFloat(bnFill.value.executedQty || 0);
-                result.binanceAvgPrice = parseFloat(bnFill.value.avgPrice || 0);
-                result.binanceFee = result.binanceFilled * result.binanceAvgPrice * feeConfig.binanceTaker;
-            }
+        result.bybitFilled = bb.filled;
+        result.bybitAvgPrice = bb.avgPrice;
+        result.bybitFee = bb.fee || 0;
+        result.binanceFilled = bn.filled;
+        result.binanceAvgPrice = bn.avgPrice;
+        result.binanceFee = bn.filled * bn.avgPrice * fees.binanceTaker;
 
-            log(`Bybit: ${result.bybitFilled} @ ${result.bybitAvgPrice}`, 'info');
-            log(`Binance: ${result.binanceFilled} @ ${result.binanceAvgPrice}`, 'info');
+        log(`Bybit: ${result.bybitFilled} @ ${result.bybitAvgPrice}${bb.known ? '' : ' (unconfirmed)'}`, bb.known ? 'info' : 'warn');
+        log(`Binance: ${result.binanceFilled} @ ${result.binanceAvgPrice}${bn.known ? '' : ' (unconfirmed)'}`, bn.known ? 'info' : 'warn');
 
-            const qtyDiff = Math.abs(result.bybitFilled - result.binanceFilled);
-            if (qtyDiff > qty * 0.001) {
-                log(`Qty mismatch: BB ${result.bybitFilled} vs BN ${result.binanceFilled}`, 'warn');
-                await handleQtyMismatch(keys, symbol, result, bybitSide, binanceSide, log);
+        if (!bb.known || !bn.known) {
+            // Never "fix" a mismatch we cannot see: that is how a good leg gets closed by mistake.
+            log('Could not confirm both fills — NOT auto-hedging. Check positions on both exchanges.', 'warn');
+        } else if (Math.abs(result.bybitFilled - result.binanceFilled) > qty * 0.001) {
+            log(`Qty mismatch: BB ${result.bybitFilled} vs BN ${result.binanceFilled}`, 'warn');
+            await handleQtyMismatch(keys, symbol, result, bybitSide, binanceSide, log);
+        } else {
+            log('Quantities matched within tolerance', 'success');
+        }
+
+        result.success = true;
+
+    } else if (bybitOk !== binanceOk) {
+        // One leg is open, the other is not. Unwind the open one with retries.
+        const openEx = bybitOk ? 'bybit' : 'binance';
+        const openName = bybitOk ? 'Bybit' : 'Binance';
+        const failedName = bybitOk ? 'Binance' : 'Bybit';
+        log(`CRITICAL: ${openName} filled but ${failedName} failed — emergency closing ${openName}`, 'error');
+
+        const fill = await waitForFill(openEx, keys, symbol, bybitOk ? result.bybitOrderId : result.binanceOrderId);
+        const filledQty = fill.known && fill.filled > 0 ? fill.filled : qty;
+        if (fill.known && fill.filled === 0) {
+            log(`${openName} order reports 0 filled — nothing to unwind`, 'info');
+        } else {
+            const closeSide = bybitOk
+                ? (bybitOrderSide === 'Buy' ? 'Sell' : 'Buy')
+                : (binanceOrderSide === 'BUY' ? 'SELL' : 'BUY');
+            const closed = await closeWithRetry(openEx, keys, symbol, closeSide, roundQty(filledQty, symbol), log);
+            if (closed.ok) {
+                log(`${openName} emergency close OK (${filledQty})`, 'success');
             } else {
-                log('Quantities matched within tolerance', 'success');
+                log(`EMERGENCY CLOSE FAILED: ${closed.error} — MANUAL INTERVENTION NEEDED`, 'error');
+                result.nakedLeg = { exchange: openEx, qty: filledQty };
             }
-
-            result.success = true;
-        } catch (err) {
-            log(`Verification error: ${err.message}`, 'warn');
-            result.success = true;
-        }
-
-    } else if (bybitOk && !binanceOk) {
-        log('CRITICAL: Bybit filled but Binance failed — emergency closing Bybit', 'error');
-        try {
-            const closeSide = bybitOrderSide === 'Buy' ? 'Sell' : 'Buy';
-            await closeBybitPosition({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, side: closeSide, qty: roundQty(qty, symbol) });
-            log('Bybit emergency close OK', 'success');
-        } catch (err) {
-            log(`EMERGENCY CLOSE FAILED: ${err.message} — MANUAL INTERVENTION NEEDED`, 'error');
-        }
-
-    } else if (!bybitOk && binanceOk) {
-        log('CRITICAL: Binance filled but Bybit failed — emergency closing Binance', 'error');
-        try {
-            const closeSide = binanceOrderSide === 'BUY' ? 'SELL' : 'BUY';
-            await closeBinancePosition({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, side: closeSide, qty: roundQty(qty, symbol) });
-            log('Binance emergency close OK', 'success');
-        } catch (err) {
-            log(`EMERGENCY CLOSE FAILED: ${err.message} — MANUAL INTERVENTION NEEDED`, 'error');
         }
 
     } else {
@@ -134,8 +202,8 @@ export async function executeArbitrage({ keys, symbol, pair, price, bybitSide, b
             result.arbId = crypto.randomUUID();
             const effectiveQty = Math.min(result.bybitFilled || qty, result.binanceFilled || qty);
             const totalEntryFees =
-                (result.bybitFee || qty * price * feeConfig.bybitTaker) +
-                (result.binanceFee || qty * price * feeConfig.binanceTaker);
+                (result.bybitFee || qty * price * fees.bybitTaker) +
+                (result.binanceFee || qty * price * fees.binanceTaker);
 
             const tradeStmt = db.prepare(`
                 INSERT INTO trades (arb_id, exchange, symbol, side, qty, price, notional, leverage, fee, order_id, action)
@@ -145,10 +213,10 @@ export async function executeArbitrage({ keys, symbol, pair, price, bybitSide, b
             db.transaction(() => {
                 tradeStmt.run(result.arbId, 'bybit', symbol, bybitSide, result.bybitFilled || qty,
                     result.bybitAvgPrice || price, (result.bybitFilled || qty) * (result.bybitAvgPrice || price),
-                    leverage, result.bybitFee || qty * price * feeConfig.bybitTaker, result.bybitOrderId || '', 'open');
+                    leverage, result.bybitFee || qty * price * fees.bybitTaker, result.bybitOrderId || '', 'open');
                 tradeStmt.run(result.arbId, 'binance', symbol, binanceSide, result.binanceFilled || qty,
                     result.binanceAvgPrice || price, (result.binanceFilled || qty) * (result.binanceAvgPrice || price),
-                    leverage, result.binanceFee || qty * price * feeConfig.binanceTaker, result.binanceOrderId || '', 'open');
+                    leverage, result.binanceFee || qty * price * fees.binanceTaker, result.binanceOrderId || '', 'open');
             })();
 
             db.prepare(`
@@ -172,7 +240,8 @@ export async function executeArbitrage({ keys, symbol, pair, price, bybitSide, b
 
 /**
  * Smart close: market-close the losing leg, limit-close the profitable leg.
- * Returns { success, logs, limitFilled }
+ * Never throws. Returns { success, logs, limitFilled, error? }
+ * success=false with nakedLeg set means one leg is closed and the other is still open.
  */
 export async function smartClose({ keys, pos, closeSettings = DEFAULT_CLOSE_SETTINGS, feeConfig = DEFAULT_FEES }) {
     const logs = [];
@@ -180,6 +249,8 @@ export async function smartClose({ keys, pos, closeSettings = DEFAULT_CLOSE_SETT
         const time = new Date().toTimeString().slice(0, 8);
         logs.push({ time, msg, type });
     };
+    const settings = { ...DEFAULT_CLOSE_SETTINGS, ...closeSettings };
+    const fr = { ...DEFAULT_FEES, ...feeConfig };
 
     log(`Closing ${pos.pair} — smart close (limit profit, market loss)`, 'warn');
 
@@ -191,7 +262,7 @@ export async function smartClose({ keys, pos, closeSettings = DEFAULT_CLOSE_SETT
     const profitExchange = losingExchange === 'bybit' ? 'binance' : 'bybit';
     log(`Losing: ${losingExchange.toUpperCase()} → market | Profit: ${profitExchange.toUpperCase()} → limit`, 'info');
 
-    // Market-close losing leg
+    // Market-close losing leg. If this fails, both legs are still open — still hedged.
     if (losingExchange === 'bybit' && pos.bybit) {
         const side = pos.bybit.side === 'LONG' ? 'Sell' : 'Buy';
         const qty = roundQty(pos.bybit.size, pos.symbol);
@@ -214,36 +285,38 @@ export async function smartClose({ keys, pos, closeSettings = DEFAULT_CLOSE_SETT
         }
     }
 
-    // Limit-close profitable leg
+    // Limit-close profitable leg (maker fee), market fallback with retries.
     let limitFilled = false;
+    let profitClosed = true;
+    let profitError = null;
+    const profitLeg = profitExchange === 'bybit' ? pos.bybit : pos.binance;
 
-    if (profitExchange === 'bybit' && pos.bybit) {
-        const side = pos.bybit.side === 'LONG' ? 'Sell' : 'Buy';
-        const qty = roundQty(pos.bybit.size, pos.symbol);
-        const offset = pos.bybit.markPrice * (closeSettings.limitOffset / 100);
-        const limitPrice = (side === 'Sell'
-            ? pos.bybit.markPrice + offset
-            : pos.bybit.markPrice - offset).toFixed(4);
+    if (profitLeg) {
+        const side = profitExchange === 'bybit'
+            ? (profitLeg.side === 'LONG' ? 'Sell' : 'Buy')
+            : (profitLeg.side === 'LONG' ? 'SELL' : 'BUY');
+        const isSell = side.toUpperCase() === 'SELL';
+        const qty = roundQty(profitLeg.size, pos.symbol);
+        const offset = profitLeg.markPrice * (settings.limitOffset / 100);
+        // Round to this exchange's tick, away from the market so PostOnly is not rejected.
+        const limitPrice = roundPrice(
+            isSell ? profitLeg.markPrice + offset : profitLeg.markPrice - offset,
+            pos.symbol, profitExchange, isSell ? 'up' : 'down',
+        );
 
-        log(`Bybit limit ${side} @ ${limitPrice} (${closeSettings.limitTimeout}s timeout)`, 'info');
-        limitFilled = await tryLimitClose({
-            keys, exchange: 'bybit', symbol: pos.symbol, side, qty, price: limitPrice,
-            timeout: closeSettings.limitTimeout, log,
+        log(`${profitExchange === 'bybit' ? 'Bybit' : 'Binance'} limit ${side} @ ${limitPrice} (${settings.limitTimeout}s timeout)`, 'info');
+        const r = await tryLimitClose({
+            keys, exchange: profitExchange, symbol: pos.symbol, side, qty, price: limitPrice,
+            timeout: settings.limitTimeout, log,
         });
+        limitFilled = r.limitFilled;
+        profitClosed = r.closed;
+        profitError = r.error;
+    }
 
-    } else if (profitExchange === 'binance' && pos.binance) {
-        const side = pos.binance.side === 'LONG' ? 'SELL' : 'BUY';
-        const qty = roundQty(pos.binance.size, pos.symbol);
-        const offset = pos.binance.markPrice * (closeSettings.limitOffset / 100);
-        const limitPrice = (side === 'SELL'
-            ? pos.binance.markPrice + offset
-            : pos.binance.markPrice - offset).toFixed(4);
-
-        log(`Binance limit ${side} @ ${limitPrice} (${closeSettings.limitTimeout}s timeout)`, 'info');
-        limitFilled = await tryLimitClose({
-            keys, exchange: 'binance', symbol: pos.symbol, side, qty, price: limitPrice,
-            timeout: closeSettings.limitTimeout, log,
-        });
+    if (!profitClosed) {
+        log(`${profitExchange.toUpperCase()} leg still OPEN after retries: ${profitError} — position is no longer hedged, close it manually`, 'error');
+        return { success: false, error: profitError, nakedLeg: profitExchange, logs, limitFilled };
     }
 
     log(`${pos.pair} fully closed`, 'success');
@@ -252,12 +325,10 @@ export async function smartClose({ keys, pos, closeSettings = DEFAULT_CLOSE_SETT
     try {
         const dbPos = db.prepare('SELECT * FROM positions WHERE status = ? AND symbol = ?').get('open', pos.symbol);
         if (dbPos) {
-            const fr = feeConfig;
             const profitFeeRate = limitFilled
                 ? (profitExchange === 'bybit' ? fr.bybitMaker : fr.binanceMaker)
                 : (profitExchange === 'bybit' ? fr.bybitTaker : fr.binanceTaker);
             const lossFeeRate = losingExchange === 'bybit' ? fr.bybitTaker : fr.binanceTaker;
-            const profitLeg = profitExchange === 'bybit' ? pos.bybit : pos.binance;
             const losingLeg = losingExchange === 'bybit' ? pos.bybit : pos.binance;
             const closeFees = (profitLeg?.size || 0) * (profitLeg?.markPrice || 0) * profitFeeRate
                 + (losingLeg?.size || 0) * (losingLeg?.markPrice || 0) * lossFeeRate;
@@ -278,54 +349,65 @@ export async function smartClose({ keys, pos, closeSettings = DEFAULT_CLOSE_SETT
     return { success: true, logs, limitFilled };
 }
 
+/**
+ * Post-only limit close, then market fallback for whatever did not fill.
+ * Never throws. Returns { closed, limitFilled, error? }
+ */
 async function tryLimitClose({ keys, exchange, symbol, side, qty, price, timeout, log }) {
+    const isBybit = exchange === 'bybit';
+    let orderId = null;
+    let filledQty = 0;
+
     try {
-        let orderId;
-        if (exchange === 'bybit') {
-            const order = await placeBybitLimitOrder({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, side, qty, price });
-            orderId = order.orderId;
-        } else {
-            const order = await placeBinanceLimitOrder({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, side, qty, price });
-            orderId = order.orderId;
-        }
+        const order = isBybit
+            ? await placeBybitLimitOrder({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, side, qty, price })
+            : await placeBinanceLimitOrder({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, side, qty, price });
+        orderId = order.orderId;
 
         const deadline = Date.now() + timeout * 1000;
         while (Date.now() < deadline) {
-            await new Promise(r => setTimeout(r, 2000));
-
-            if (exchange === 'bybit') {
-                const status = await getBybitOrderStatus({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, orderId });
-                if (status.orderStatus === 'Filled') { log('Limit filled (maker fee)', 'success'); return true; }
-            } else {
-                const status = await getBinanceOrderStatus({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, orderId });
-                if (status.status === 'FILLED') { log('Limit filled (maker fee)', 'success'); return true; }
-            }
-
+            await sleep(2000);
+            const status = isBybit
+                ? await getBybitOrderStatus({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, orderId })
+                : await getBinanceOrderStatus({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, orderId });
+            const st = isBybit ? status?.orderStatus : status?.status;
+            if (st === 'Filled' || st === 'FILLED') { log('Limit filled (maker fee)', 'success'); return { closed: true, limitFilled: true }; }
+            // A PostOnly order that would cross is cancelled by the exchange — stop waiting.
+            if (['Cancelled', 'Rejected', 'CANCELED', 'EXPIRED', 'REJECTED', 'EXPIRED_IN_MATCH'].includes(st)) break;
             log(`Waiting... ${Math.round((deadline - Date.now()) / 1000)}s remaining`, 'info');
         }
 
-        // Timeout — cancel and market fallback
-        log('Limit timeout — cancelling, falling back to market', 'warn');
-        if (exchange === 'bybit') {
-            await cancelBybitOrder({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, orderId });
-            await closeBybitPosition({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, side, qty });
-        } else {
-            await cancelBinanceOrder({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, orderId });
-            await closeBinancePosition({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, side, qty });
+        log('Limit not filled — cancelling, falling back to market', 'warn');
+        try {
+            if (isBybit) await cancelBybitOrder({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, orderId });
+            else await cancelBinanceOrder({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, orderId });
+        } catch (err) {
+            log(`Cancel failed (may already be done): ${err.message}`, 'warn');
         }
-        log('Market fallback closed', 'success');
-        return false;
 
+        // Only market-close what the limit did not already close.
+        try {
+            const after = isBybit
+                ? await getBybitOrderStatus({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, orderId })
+                : await getBinanceOrderStatus({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, orderId });
+            filledQty = parseFloat((isBybit ? after?.cumExecQty : after?.executedQty) || 0);
+        } catch { filledQty = 0; }
     } catch (err) {
         log(`Limit failed: ${err.message} — market fallback`, 'warn');
-        if (exchange === 'bybit') {
-            await closeBybitPosition({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, side, qty });
-        } else {
-            await closeBinancePosition({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, side, qty });
-        }
-        log('Market fallback closed', 'success');
-        return false;
     }
+
+    const remaining = roundQty(qty - filledQty, symbol);
+    if (filledQty >= qty - 1e-12) {
+        log('Limit filled during cancel (maker fee)', 'success');
+        return { closed: true, limitFilled: true };
+    }
+
+    const closed = await closeWithRetry(exchange, keys, symbol, side, filledQty > 0 ? remaining : qty, log);
+    if (closed.ok) {
+        log('Market fallback closed', 'success');
+        return { closed: true, limitFilled: false };
+    }
+    return { closed: false, limitFilled: false, error: closed.error };
 }
 
 async function handleQtyMismatch(keys, symbol, result, bybitSide, binanceSide, log) {
@@ -333,30 +415,21 @@ async function handleQtyMismatch(keys, symbol, result, bybitSide, binanceSide, l
     if (Math.abs(diff) < 0.0001) return;
 
     const excessQty = roundQty(Math.abs(diff), symbol);
+    const exchange = diff > 0 ? 'bybit' : 'binance';
+    const name = diff > 0 ? 'Bybit' : 'Binance';
+    const closeSide = diff > 0
+        ? (bybitSide === 'LONG' ? 'Sell' : 'Buy')
+        : (binanceSide === 'LONG' ? 'SELL' : 'BUY');
 
-    if (diff > 0) {
-        log(`Hedging ${excessQty} excess on Bybit...`, 'warn');
-        try {
-            const closeSide = bybitSide === 'LONG' ? 'Sell' : 'Buy';
-            await closeBybitPosition({ apiKey: keys.bybitKey, apiSecret: keys.bybitSecret, symbol, side: closeSide, qty: excessQty });
-            result.bybitFilled -= excessQty;
-            result.hedged = true;
-            result.hedgeQty = excessQty;
-            log(`Hedged ${excessQty} on Bybit`, 'success');
-        } catch (err) {
-            log(`Hedge failed: ${err.message}`, 'error');
-        }
+    log(`Hedging ${excessQty} excess on ${name}...`, 'warn');
+    const closed = await closeWithRetry(exchange, keys, symbol, closeSide, excessQty, log);
+    if (closed.ok) {
+        if (diff > 0) result.bybitFilled -= excessQty;
+        else result.binanceFilled -= excessQty;
+        result.hedged = true;
+        result.hedgeQty = excessQty;
+        log(`Hedged ${excessQty} on ${name}`, 'success');
     } else {
-        log(`Hedging ${excessQty} excess on Binance...`, 'warn');
-        try {
-            const closeSide = binanceSide === 'LONG' ? 'SELL' : 'BUY';
-            await closeBinancePosition({ apiKey: keys.binanceKey, apiSecret: keys.binanceSecret, symbol, side: closeSide, qty: excessQty });
-            result.binanceFilled -= excessQty;
-            result.hedged = true;
-            result.hedgeQty = excessQty;
-            log(`Hedged ${excessQty} on Binance`, 'success');
-        } catch (err) {
-            log(`Hedge failed: ${err.message}`, 'error');
-        }
+        log(`Hedge failed: ${closed.error}`, 'error');
     }
 }

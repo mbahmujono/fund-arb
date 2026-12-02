@@ -20,13 +20,24 @@ let currentState = {
 let apiKeys = null;
 let fetchInProgress = false;
 const clients = new Set();
+const cycleListeners = new Set();
+// Rates for every symbol listed on both exchanges, tradable or not.
+// The exit monitor needs rates for a symbol even after it stops being tradable.
+let ratesBySymbol = {};
+let instrumentInfoLoadedAt = 0;
+const INSTRUMENT_REFRESH_MS = 60 * 60 * 1000; // pick up delistings / settling contracts hourly
 
 export function setApiKeys(keys) { apiKeys = keys; }
 export function clearApiKeys() { apiKeys = null; }
 export function getApiKeys() { return apiKeys; }
 export function getCurrentState() { return currentState; }
+/** Merge extra fields (e.g. exit monitor status) into the broadcast state. */
+export function patchState(patch) { currentState = { ...currentState, ...patch }; }
 export function addClient(res) { clients.add(res); }
 export function removeClient(res) { clients.delete(res); }
+export function getRates(symbol) { return ratesBySymbol[symbol] || null; }
+/** Run fn(state) after every fetch cycle. Returns an unsubscribe function. */
+export function onCycle(fn) { cycleListeners.add(fn); return () => cycleListeners.delete(fn); }
 
 function broadcast(data) {
     for (const res of clients) {
@@ -35,30 +46,48 @@ function broadcast(data) {
 }
 
 // ── Instrument info & qty precision ───────────────────────────────────────
-async function fetchInstrumentInfo() {
+const num = (v) => (v === undefined || v === null || v === '' ? undefined : parseFloat(v));
+
+export async function fetchInstrumentInfo() {
     const [bybitRes, binanceRes, fundingRes] = await Promise.allSettled([
-        fetch(`${BYBIT_BASE}/v5/market/instruments-info?category=linear`).then(r => r.json()),
+        fetch(`${BYBIT_BASE}/v5/market/instruments-info?category=linear&limit=1000`).then(r => r.json()),
         fetch(`${BINANCE_BASE}/fapi/v1/exchangeInfo`).then(r => r.json()),
         fetch(`${BINANCE_BASE}/fapi/v1/fundingInfo`).then(r => r.json()),
     ]);
 
-    if (bybitRes.status === 'fulfilled') {
+    if (bybitRes.status === 'fulfilled' && Array.isArray(bybitRes.value?.result?.list)) {
         for (const i of bybitRes.value.result.list) {
             if (!instrumentInfo[i.symbol]) instrumentInfo[i.symbol] = {};
-            instrumentInfo[i.symbol].bybitQtyStep = parseFloat(i.lotSizeFilter.qtyStep);
-            instrumentInfo[i.symbol].bybitMinQty = parseFloat(i.lotSizeFilter.minOrderQty);
-            instrumentInfo[i.symbol].bybitIntervalMin = parseInt(i.fundingInterval || 480);
+            const info = instrumentInfo[i.symbol];
+            info.bybitQtyStep = num(i.lotSizeFilter?.qtyStep);
+            info.bybitMinQty = num(i.lotSizeFilter?.minOrderQty);
+            info.bybitMaxMktQty = num(i.lotSizeFilter?.maxMktOrderQty) ?? num(i.lotSizeFilter?.maxOrderQty);
+            info.bybitMinNotional = num(i.lotSizeFilter?.minNotionalValue);
+            info.bybitTickSize = num(i.priceFilter?.tickSize);
+            info.bybitIntervalMin = parseInt(i.fundingInterval || 480);
+            info.bybitStatus = i.status; // 'Trading' when open
+            info.bybitContractType = i.contractType; // 'LinearPerpetual'
         }
     }
 
-    if (binanceRes.status === 'fulfilled') {
+    if (binanceRes.status === 'fulfilled' && Array.isArray(binanceRes.value?.symbols)) {
         for (const i of binanceRes.value.symbols) {
             if (!instrumentInfo[i.symbol]) instrumentInfo[i.symbol] = {};
-            const lotSize = i.filters.find(f => f.filterType === 'LOT_SIZE');
+            const info = instrumentInfo[i.symbol];
+            const f = (t) => i.filters?.find(x => x.filterType === t);
+            const lotSize = f('LOT_SIZE');
+            const mktLot = f('MARKET_LOT_SIZE');
+            const minNotional = f('MIN_NOTIONAL');
+            const priceFilter = f('PRICE_FILTER');
             if (lotSize) {
-                instrumentInfo[i.symbol].binanceQtyStep = parseFloat(lotSize.stepSize);
-                instrumentInfo[i.symbol].binanceMinQty = parseFloat(lotSize.minQty);
+                info.binanceQtyStep = num(lotSize.stepSize);
+                info.binanceMinQty = num(lotSize.minQty);
             }
+            if (mktLot) info.binanceMaxMktQty = num(mktLot.maxQty);
+            if (minNotional) info.binanceMinNotional = num(minNotional.notional ?? minNotional.minNotional);
+            if (priceFilter) info.binanceTickSize = num(priceFilter.tickSize);
+            info.binanceStatus = i.status; // 'TRADING' when open
+            info.binanceContractType = i.contractType; // 'PERPETUAL'
         }
     }
 
@@ -67,6 +96,10 @@ async function fetchInstrumentInfo() {
             binanceFundingIntervals[f.symbol] = parseInt(f.fundingIntervalHours ?? 8);
         }
     }
+
+    if (bybitRes.status === 'fulfilled' && binanceRes.status === 'fulfilled') {
+        instrumentInfoLoadedAt = Date.now();
+    }
 }
 
 export function getQtyPrecision(symbol) {
@@ -74,15 +107,100 @@ export function getQtyPrecision(symbol) {
     if (!info) return { step: 1, min: 1, decimals: 0 };
     const step = Math.max(info.bybitQtyStep || 1, info.binanceQtyStep || 1);
     const min = Math.max(info.bybitMinQty || 1, info.binanceMinQty || 1);
-    const decimals = step < 1 ? Math.ceil(-Math.log10(step)) : 0;
+    const decimals = decimalsOf(step);
     return { step, min, decimals };
+}
+
+function decimalsOf(step) {
+    if (!step || step >= 1) return 0;
+    const s = step.toString();
+    if (s.includes('e-')) return parseInt(s.split('e-')[1]);
+    return s.split('.')[1]?.length || 0;
 }
 
 export function roundQty(qty, symbol) {
     const { step, min, decimals } = getQtyPrecision(symbol);
-    const rounded = Math.floor(qty / step) * step;
+    const rounded = Math.floor(qty / step + 1e-9) * step;
     const fixed = parseFloat(rounded.toFixed(decimals));
     return Math.max(fixed, min);
+}
+
+/**
+ * Round a price to the exchange's own tick size. Ticks differ between Bybit and Binance.
+ * mode: 'down' (buy limit), 'up' (sell limit) or 'nearest'.
+ * Returns a string so it is sent exactly as formatted (no 1e-7 style numbers).
+ */
+export function roundPrice(price, symbol, exchange, mode = 'nearest') {
+    const info = instrumentInfo[symbol] || {};
+    const tick = exchange === 'bybit' ? info.bybitTickSize : info.binanceTickSize;
+    if (!tick) {
+        // Unknown tick: keep 8 significant digits rather than a fixed 4 decimals,
+        // which turns low-priced coins into 0.0000.
+        return Number(price.toPrecision(8)).toString();
+    }
+    const n = price / tick;
+    const steps = mode === 'down' ? Math.floor(n + 1e-9) : mode === 'up' ? Math.ceil(n - 1e-9) : Math.round(n);
+    return (steps * tick).toFixed(decimalsOf(tick));
+}
+
+/** True when the perpetual is open for trading on both exchanges. */
+export function isTradable(symbol) {
+    const info = instrumentInfo[symbol];
+    if (!info) return false;
+    const bybitOk = info.bybitStatus === undefined || info.bybitStatus === 'Trading';
+    const binanceOk = info.binanceStatus === undefined || info.binanceStatus === 'TRADING';
+    const binancePerp = info.binanceContractType === undefined || info.binanceContractType === 'PERPETUAL';
+    return bybitOk && binanceOk && binancePerp;
+}
+
+/**
+ * Check an order against both exchanges' rules BEFORE sending anything.
+ * Returns { ok, problems: string[] }. An order that fails here would be rejected by
+ * one exchange while the other one fills, which leaves a one-legged position.
+ */
+export function validateOrder(symbol, qty, price) {
+    const problems = [];
+    const info = instrumentInfo[symbol];
+    if (!info) {
+        return { ok: false, problems: [`No instrument info for ${symbol} — refusing to trade blind`] };
+    }
+    if (info.bybitStatus === undefined || info.binanceStatus === undefined) {
+        problems.push(`${symbol} is not listed as a perpetual on both exchanges`);
+    }
+    if (info.bybitStatus !== undefined && info.bybitStatus !== 'Trading') {
+        problems.push(`Bybit ${symbol} status is ${info.bybitStatus}, not Trading`);
+    }
+    if (info.binanceStatus !== undefined && info.binanceStatus !== 'TRADING') {
+        problems.push(`Binance ${symbol} status is ${info.binanceStatus}, not TRADING`);
+    }
+    if (info.binanceContractType !== undefined && info.binanceContractType !== 'PERPETUAL') {
+        problems.push(`Binance ${symbol} is a ${info.binanceContractType} contract, not PERPETUAL`);
+    }
+
+    const checkStep = (name, step) => {
+        if (!step) return;
+        const ratio = qty / step;
+        if (Math.abs(ratio - Math.round(ratio)) > 1e-6) {
+            problems.push(`Qty ${qty} is not a multiple of the ${name} step ${step}`);
+        }
+    };
+    checkStep('Bybit', info.bybitQtyStep);
+    checkStep('Binance', info.binanceQtyStep);
+
+    if (info.bybitMinQty && qty < info.bybitMinQty) problems.push(`Qty ${qty} below Bybit minimum ${info.bybitMinQty}`);
+    if (info.binanceMinQty && qty < info.binanceMinQty) problems.push(`Qty ${qty} below Binance minimum ${info.binanceMinQty}`);
+    if (info.bybitMaxMktQty && qty > info.bybitMaxMktQty) problems.push(`Qty ${qty} above Bybit max market order ${info.bybitMaxMktQty}`);
+    if (info.binanceMaxMktQty && qty > info.binanceMaxMktQty) problems.push(`Qty ${qty} above Binance max market order ${info.binanceMaxMktQty}`);
+
+    const notional = qty * price;
+    if (info.bybitMinNotional && notional < info.bybitMinNotional) {
+        problems.push(`Notional $${notional.toFixed(2)} below Bybit minimum $${info.bybitMinNotional}`);
+    }
+    if (info.binanceMinNotional && notional < info.binanceMinNotional) {
+        problems.push(`Notional $${notional.toFixed(2)} below Binance minimum $${info.binanceMinNotional}`);
+    }
+
+    return { ok: problems.length === 0, problems };
 }
 
 // ── Funding rates ─────────────────────────────────────────────────────────
@@ -111,6 +229,7 @@ async function fetchFundingRates() {
             price: parseFloat(t.lastPrice),
             volume: parseFloat(t.turnover24h) / 1e6,
             intervalMin: parseInt(t.fundingIntervalHour) * 60 || info?.bybitIntervalMin || 480,
+            nextFundingTime: parseInt(t.nextFundingTime || 0),
         };
     }
 
@@ -120,6 +239,7 @@ async function fetchFundingRates() {
         binanceMap[t.symbol] = {
             rate: parseFloat(t.lastFundingRate) * 100,
             intervalH: binanceFundingIntervals[t.symbol] ?? 8,
+            nextFundingTime: parseInt(t.nextFundingTime || 0),
         };
     }
 
@@ -151,6 +271,9 @@ async function fetchFundingRates() {
                 : { bybit: 'LONG', binance: 'SHORT', label: 'Short BN → Long BB' },
             price: bybit.price,
             volume: Math.round(bybit.volume),
+            bybitNextFunding: bybit.nextFundingTime,
+            binanceNextFunding: bn.nextFundingTime,
+            tradable: isTradable(symbol),
         });
     }
 
@@ -271,7 +394,17 @@ export async function runFetchCycle() {
     fetchInProgress = true;
 
     try {
-        const opportunities = await fetchFundingRates();
+        if (Date.now() - instrumentInfoLoadedAt > INSTRUMENT_REFRESH_MS) {
+            await fetchInstrumentInfo().catch(err => console.error('Exchange service: instrument refresh failed:', err.message));
+        }
+
+        const allRates = await fetchFundingRates();
+        if (allRates.length > 0) {
+            ratesBySymbol = Object.fromEntries(allRates.map(r => [r.symbol, r]));
+        }
+        // Symbols that are delisting, settling or halted on either side often show the
+        // biggest "spreads" — and one leg will be rejected. Keep them off the list.
+        const opportunities = allRates.filter(r => r.tradable);
         let { balances, positions } = currentState;
 
         if (apiKeys) {
@@ -284,8 +417,12 @@ export async function runFetchCycle() {
             }
         }
 
-        currentState = { balances, positions, opportunities, lastUpdated: new Date().toISOString() };
+        currentState = { ...currentState, balances, positions, opportunities, lastUpdated: new Date().toISOString() };
         broadcast(currentState);
+
+        for (const fn of cycleListeners) {
+            try { await fn(currentState); } catch (err) { console.error('Exchange service: cycle listener error:', err.message); }
+        }
     } catch (err) {
         console.error('Exchange service: fetch cycle error:', err.message);
     } finally {

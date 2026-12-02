@@ -1,9 +1,9 @@
 <script>
-    import { opportunities, selectedIndex, direction, addLog } from '$lib/store.js';
+    import { opportunities, selectedSymbol, direction, addLog } from '$lib/store.js';
   
     let filter = $state('all');
     let opps = $derived($opportunities);
-    let selIdx = $derived($selectedIndex);
+    let selSym = $derived($selectedSymbol);
   
     let filtered = $derived(
       filter === 'high' ? opps.filter(o => o.hourlySpread > 0.005)
@@ -11,9 +11,8 @@
       : opps
     );
   
-    function selectPair(i) {
-      selectedIndex.set(i);
-      const o = opps[i];
+    function selectPair(o) {
+      selectedSymbol.set(o.symbol);
       direction.set(o.bybitHourly > o.binanceHourly ? 'short' : 'long');
       addLog(`Selected ${o.pair} — hourly spread ${o.hourlySpread.toFixed(4)}%`, 'info');
     }
@@ -56,11 +55,11 @@
         </tr>
       </thead>
       <tbody>
-        {#each filtered as o, i}
+        {#each filtered as o (o.symbol)}
           <tr
             class="border-b border-border cursor-pointer transition-colors hover:bg-surface-2
-              {selIdx === i ? 'bg-blue-dim' : ''}"
-            onclick={() => selectPair(i)}
+              {selSym === o.symbol ? 'bg-blue-dim' : ''}"
+            onclick={() => selectPair(o)}
           >
             <td class="px-4 py-3 font-mono text-sm">
               <div class="flex items-center gap-2">
